@@ -46,7 +46,7 @@ public sealed class Plugin : BasePlugin<PluginConfiguration>, IHasWebPages
         {
             Name = "TrickplayMonitor",
             DisplayName = "Trickplay Monitor",
-            EnableInMainMenu = false,
+            EnableInMainMenu = true,
             EmbeddedResourcePath = string.Format(
                 CultureInfo.InvariantCulture,
                 "{0}.Configuration.monitor.html",

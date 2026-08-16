@@ -85,8 +85,8 @@ Then open:
 
 **Dashboard → Plugins → Trickplay Monitor**
 
-The page is registered as a plugin configuration page and is intentionally not added
-to Jellyfin's main navigation.
+The page is registered in Jellyfin's dashboard navigation. It is also available from
+the plugin settings page.
 
 ## API example
 
