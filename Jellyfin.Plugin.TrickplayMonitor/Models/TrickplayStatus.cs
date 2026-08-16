@@ -6,6 +6,16 @@ namespace Jellyfin.Plugin.TrickplayMonitor.Models;
 public sealed class TrickplayStatus
 {
     /// <summary>
+    /// Gets or sets the observable generation stage.
+    /// </summary>
+    public string Stage { get; set; } = "Idle";
+
+    /// <summary>
+    /// Gets or sets a value indicating whether the monitor can inspect process state.
+    /// </summary>
+    public bool Available { get; set; }
+
+    /// <summary>
     /// Gets or sets a value indicating whether a trickplay FFmpeg job is active.
     /// </summary>
     public bool Active { get; set; }
@@ -26,19 +36,19 @@ public sealed class TrickplayStatus
     public int? ProductionYear { get; set; }
 
     /// <summary>
-    /// Gets or sets the source file path.
+    /// Gets or sets the actual thumbnail width currently being processed.
     /// </summary>
-    public string? InputPath { get; set; }
+    public int? CurrentWidth { get; set; }
 
     /// <summary>
-    /// Gets or sets the FFmpeg process id.
+    /// Gets or sets the effective thumbnail widths expected for the current item.
     /// </summary>
-    public int? ProcessId { get; set; }
+    public IReadOnlyList<int> TargetWidths { get; set; } = [];
 
     /// <summary>
-    /// Gets or sets the temporary JPEG directory.
+    /// Gets or sets widths confirmed in Jellyfin Trickplay metadata.
     /// </summary>
-    public string? TempDirectory { get; set; }
+    public IReadOnlyList<int> CompletedWidths { get; set; } = [];
 
     /// <summary>
     /// Gets or sets the generated JPEG frame count.

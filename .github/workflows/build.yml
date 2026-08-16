@@ -8,6 +8,10 @@ on:
 jobs:
   build:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    permissions:
+      contents: read
 
     steps:
       - name: Checkout
@@ -21,11 +25,26 @@ jobs:
       - name: Restore
         run: dotnet restore Jellyfin.Plugin.TrickplayMonitor.sln
 
+      - name: Build
+        run: >
+          dotnet build Jellyfin.Plugin.TrickplayMonitor.sln
+          -c Release
+          --no-restore
+          --warnaserror
+          -p:AnalysisLevel=latest-all
+
+      - name: Test
+        run: dotnet test Jellyfin.Plugin.TrickplayMonitor.sln -c Release --no-build --no-restore
+
+      - name: Verify formatting
+        run: dotnet format Jellyfin.Plugin.TrickplayMonitor.sln --verify-no-changes --no-restore
+
       - name: Publish
         run: >
           dotnet publish
           Jellyfin.Plugin.TrickplayMonitor/Jellyfin.Plugin.TrickplayMonitor.csproj
           -c Release
+          --no-restore
           -o publish
 
       - name: Upload plugin

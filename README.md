@@ -1,6 +1,6 @@
 # Jellyfin Trickplay Monitor
 
-Real-time **per-item** progress and ETA for Jellyfin trickplay generation.
+Real-time **per-item** progress, finalization state, and ETA for Jellyfin trickplay generation.
 
 This is the first development build (`0.1.0`) of the plugin based on the working
 host-side monitor prototype.
@@ -17,9 +17,17 @@ host-side monitor prototype.
   - rolling images/sec
   - elapsed time
   - ETA
+- Tracks the observable pipeline stages: `Idle`, `Extracting`, `Finalizing`,
+  `Completed`, and `Unknown`.
+- Confirms completion only after Jellyfin saves positive Trickplay metadata for the
+  newly generated width.
+- Shows effective per-item resolutions when more than one width is configured.
+- Provides a cached library summary using Jellyfin metadata rather than scanning
+  Trickplay files.
 - Adds a live Jellyfin dashboard page.
-- Exposes an admin-only API endpoint:
+- Exposes two admin-only API endpoints:
   - `GET /TrickplayMonitor/Status`
+  - `GET /TrickplayMonitor/LibrarySummary`
 
 ## Target
 
@@ -28,8 +36,8 @@ host-side monitor prototype.
 - Linux / Docker Jellyfin servers
 
 The current public Jellyfin plugin template targets `net9.0`. The package references
-are pinned to the current stable 10.11.11 server packages so Jellyfin's plugin
-compatibility check matches the intended server version.
+are pinned to Jellyfin 10.11.11 so the compiled shared-API references match that
+server version. A future repository package must separately declare its `targetAbi`.
 
 ## Build
 
@@ -39,6 +47,12 @@ Install the .NET 9 SDK, then:
 dotnet publish Jellyfin.Plugin.TrickplayMonitor/Jellyfin.Plugin.TrickplayMonitor.csproj \
   -c Release \
   -o ./publish
+```
+
+Run the focused unit tests with:
+
+```bash
+dotnet test Jellyfin.Plugin.TrickplayMonitor.sln -c Release
 ```
 
 The plugin has no third-party runtime dependencies.
@@ -71,8 +85,8 @@ Then open:
 
 **Dashboard → Plugins → Trickplay Monitor**
 
-Depending on Jellyfin Web's menu rendering, it may also appear directly in the
-dashboard navigation because `EnableInMainMenu` is enabled.
+The page is registered as a plugin configuration page and is intentionally not added
+to Jellyfin's main navigation.
 
 ## API example
 
@@ -84,11 +98,15 @@ Example response:
 
 ```json
 {
+  "stage": "Extracting",
+  "available": true,
   "active": true,
   "itemId": "00000000-0000-0000-0000-000000000000",
   "itemName": "Interstellar",
   "productionYear": 2014,
-  "processId": 432,
+  "currentWidth": 320,
+  "targetWidths": [320, 640],
+  "completedWidths": [],
   "generatedFrames": 418,
   "expectedFrames": 966,
   "progressPercent": 43.27,
@@ -98,6 +116,11 @@ Example response:
   "etaSeconds": 1304.8
 }
 ```
+
+`GET /TrickplayMonitor/LibrarySummary` returns a ten-minute cached count of library
+videos, videos with at least one saved Trickplay record, stored item-and-width
+records, and configured widths. These are metadata counts—not an eligibility or
+overall completion percentage.
 
 ## How detection works
 
@@ -111,6 +134,11 @@ Jellyfin trickplay FFmpeg jobs have the distinctive combination:
 The plugin inspects process argument arrays directly from `/proc/<pid>/cmdline`, so
 paths containing spaces do not need shell parsing.
 
+Detection is limited to FFmpeg processes directly launched by Jellyfin, requires the
+10.11 trickplay MJPEG/image2 command shape, and constrains the numbered JPEG output to
+Jellyfin's configured temporary directory. Only files matching that numbered output
+pattern are counted.
+
 It does **not** require access to the Docker socket.
 
 ## v0.1 limitations
@@ -118,12 +146,20 @@ It does **not** require access to the Docker socket.
 - Linux process detection only.
 - If more than one trickplay extraction process exists simultaneously, v0.1 shows
   the oldest active one.
-- Expected frame count is an estimate (`duration × extraction fps`), matching the
-  original monitor's approach.
+- Expected frame count, progress, and ETA are estimates (`duration × extraction fps`).
+- In keyframe-only mode, expected frames, progress, and ETA are deliberately reported
+  as unknown because `duration × fps` is not a valid final count.
 - Some unusual timestamp/interlacing media may produce a slightly different final
   image count.
-- This source package has been statically checked here, but was not compiled in the
-  assistant environment because that environment does not have the .NET SDK.
+- Completion reconciliation is demand-driven by the status endpoint and retained in
+  memory only. A generation run that occurs entirely while the page is not polling
+  cannot be reconstructed afterward.
+- If matching metadata cannot be proven within 90 seconds, the result is `Unknown`,
+  not `Failed`; Jellyfin exposes no retained FFmpeg exit result through the public API.
+- Existing metadata at the same width is not treated as proof that a new run finished.
+- Library summary counts include all non-virtual library videos, including videos
+  that may not currently be eligible for Trickplay generation.
+- Media and temporary filesystem paths are not exposed by the status API.
 
 ## Plugin ID
 

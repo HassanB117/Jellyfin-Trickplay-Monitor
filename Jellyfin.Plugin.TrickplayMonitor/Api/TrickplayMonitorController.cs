@@ -31,11 +31,26 @@ public sealed class TrickplayMonitorController : ControllerBase
     /// <summary>
     /// Gets the current trickplay generation status.
     /// </summary>
+    /// <param name="cancellationToken">Request cancellation token.</param>
     /// <returns>Current trickplay generation status.</returns>
     [HttpGet("Status")]
+    [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
     [ProducesResponseType(typeof(TrickplayStatus), StatusCodes.Status200OK)]
-    public ActionResult<TrickplayStatus> GetStatus()
+    public async Task<ActionResult<TrickplayStatus>> GetStatus(CancellationToken cancellationToken)
     {
-        return Ok(_monitor.GetStatus());
+        return Ok(await _monitor.GetStatusAsync(cancellationToken).ConfigureAwait(false));
+    }
+
+    /// <summary>
+    /// Gets the cached Trickplay library metadata summary.
+    /// </summary>
+    /// <param name="cancellationToken">Request cancellation token.</param>
+    /// <returns>Trickplay library summary.</returns>
+    [HttpGet("LibrarySummary")]
+    [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
+    [ProducesResponseType(typeof(TrickplayLibrarySummary), StatusCodes.Status200OK)]
+    public async Task<ActionResult<TrickplayLibrarySummary>> GetLibrarySummary(CancellationToken cancellationToken)
+    {
+        return Ok(await _monitor.GetLibrarySummaryAsync(cancellationToken).ConfigureAwait(false));
     }
 }

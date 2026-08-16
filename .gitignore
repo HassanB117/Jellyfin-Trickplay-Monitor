@@ -1,7 +1,12 @@
 bin/
 obj/
 publish/
+TestResults/
 .vs/
 .vscode/
 *.user
 *.suo
+.appdata/
+.dotnet-cli/
+.nuget-packages/
+.codex-nuget.config

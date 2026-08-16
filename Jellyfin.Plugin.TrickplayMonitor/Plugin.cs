@@ -1,3 +1,4 @@
+using System.Diagnostics.CodeAnalysis;
 using System.Globalization;
 using Jellyfin.Plugin.TrickplayMonitor.Configuration;
 using MediaBrowser.Common.Configuration;
@@ -10,6 +11,7 @@ namespace Jellyfin.Plugin.TrickplayMonitor;
 /// <summary>
 /// Main Trickplay Monitor plugin.
 /// </summary>
+[SuppressMessage("Naming", "CA1724", Justification = "Plugin is the required Jellyfin plugin entry-point convention.")]
 public sealed class Plugin : BasePlugin<PluginConfiguration>, IHasWebPages
 {
     /// <summary>
@@ -27,7 +29,7 @@ public sealed class Plugin : BasePlugin<PluginConfiguration>, IHasWebPages
     public override string Name => "Trickplay Monitor";
 
     /// <inheritdoc />
-    public override string Description => "Real-time per-item progress and ETA for Jellyfin trickplay generation.";
+    public override string Description => "Live per-item progress and completion status for Jellyfin trickplay generation.";
 
     /// <inheritdoc />
     public override Guid Id => Guid.Parse("3f3dc06b-8c39-4fe1-9053-f5c8340d18a6");
@@ -44,7 +46,7 @@ public sealed class Plugin : BasePlugin<PluginConfiguration>, IHasWebPages
         {
             Name = "TrickplayMonitor",
             DisplayName = "Trickplay Monitor",
-            EnableInMainMenu = true,
+            EnableInMainMenu = false,
             EmbeddedResourcePath = string.Format(
                 CultureInfo.InvariantCulture,
                 "{0}.Configuration.monitor.html",

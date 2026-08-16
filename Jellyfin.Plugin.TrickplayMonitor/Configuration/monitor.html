@@ -129,6 +129,27 @@
             opacity: .75;
         }
 
+        #TrickplayMonitorPage .tm-resolutions {
+            display: grid;
+            gap: .45em;
+            margin-top: 1.2em;
+        }
+
+        #TrickplayMonitorPage .tm-resolution {
+            display: flex;
+            justify-content: space-between;
+            gap: 1em;
+            padding: .65em .8em;
+            border-radius: 8px;
+            background: rgba(0, 0, 0, .13);
+        }
+
+        #TrickplayMonitorPage .tm-summary-note {
+            margin-top: .9em;
+            opacity: .65;
+            font-size: .86em;
+        }
+
         @media (max-width: 700px) {
             #TrickplayMonitorPage .tm-grid {
                 grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -153,8 +174,8 @@
             </div>
 
             <p>
-                Live per-item trickplay progress measured from the JPEGs Jellyfin's FFmpeg process
-                is producing right now.
+                Live extraction progress plus confirmation that Jellyfin finished building and
+                saving Trickplay data.
             </p>
 
             <div class="tm-card">
@@ -175,8 +196,12 @@
                     </div>
 
                     <div class="tm-grid">
+                        <div class="tm-stat" id="tmResolutionStat">
+                            <div class="tm-label">Resolution</div>
+                            <div class="tm-value" id="tmResolution">--</div>
+                        </div>
                         <div class="tm-stat">
-                            <div class="tm-label">Frames</div>
+                            <div class="tm-label">Frames (estimated total)</div>
                             <div class="tm-value" id="tmFrames">--</div>
                         </div>
                         <div class="tm-stat">
@@ -201,12 +226,36 @@
                         </div>
                     </div>
 
-                    <div class="tm-path" id="tmPath"></div>
+                    <div class="tm-resolutions" id="tmResolutions" style="display:none;"></div>
                     <div class="tm-diagnostic" id="tmDiagnostic"></div>
                 </div>
 
                 <div class="tm-idle" id="tmIdleArea">
-                    No active trickplay FFmpeg job detected.
+                    No active Trickplay generation detected.
+                </div>
+            </div>
+
+            <div class="tm-card">
+                <div class="tm-top">
+                    <div class="tm-title">Library summary</div>
+                    <div class="tm-state" id="tmSummaryState">Loading…</div>
+                </div>
+                <div class="tm-grid" id="tmSummaryGrid" style="display:none;">
+                    <div class="tm-stat">
+                        <div class="tm-label">Library videos</div>
+                        <div class="tm-value" id="tmLibraryVideos">--</div>
+                    </div>
+                    <div class="tm-stat">
+                        <div class="tm-label">Videos with Trickplay</div>
+                        <div class="tm-value" id="tmVideosWithTrickplay">--</div>
+                    </div>
+                    <div class="tm-stat">
+                        <div class="tm-label">Stored resolutions</div>
+                        <div class="tm-value" id="tmStoredResolutions">--</div>
+                    </div>
+                </div>
+                <div class="tm-summary-note" id="tmSummaryNote">
+                    Counts saved metadata only; this is not an eligibility or completion percentage.
                 </div>
             </div>
         </div>
@@ -216,7 +265,9 @@
         (function () {
             const page = document.querySelector('#TrickplayMonitorPage');
             let timer = null;
+            let summaryTimer = null;
             let requestInFlight = false;
+            let summaryRequestInFlight = false;
 
             function get(data, camel, pascal) {
                 if (data && Object.prototype.hasOwnProperty.call(data, camel)) return data[camel];
@@ -246,45 +297,111 @@
             }
 
             function setText(id, text) {
-                const el = document.querySelector(id);
+                const el = page.querySelector(id);
                 if (el) el.textContent = text;
             }
 
-            function render(data) {
-                const active = Boolean(get(data, 'active', 'Active'));
-                const activeArea = document.querySelector('#tmActiveArea');
-                const idleArea = document.querySelector('#tmIdleArea');
-                const dot = document.querySelector('#tmDot');
+            function getArray(data, camel, pascal) {
+                const value = get(data, camel, pascal);
+                return Array.isArray(value) ? value.map(Number).filter(Number.isFinite) : [];
+            }
 
-                if (!active) {
+            function itemTitle(data) {
+                const name = get(data, 'itemName', 'ItemName') || 'Unknown item';
+                const year = get(data, 'productionYear', 'ProductionYear');
+                return year ? name + ' (' + year + ')' : name;
+            }
+
+            function renderResolutions(data, stage, progressText) {
+                const targets = getArray(data, 'targetWidths', 'TargetWidths');
+                const completed = new Set(getArray(data, 'completedWidths', 'CompletedWidths'));
+                const current = Number(get(data, 'currentWidth', 'CurrentWidth'));
+                const list = page.querySelector('#tmResolutions');
+                const singleStat = page.querySelector('#tmResolutionStat');
+
+                list.replaceChildren();
+                if (targets.length <= 1) {
+                    list.style.display = 'none';
+                    singleStat.style.display = '';
+                    setText('#tmResolution', Number.isFinite(current) && current > 0 ? current + ' px' : '--');
+                    return;
+                }
+
+                singleStat.style.display = 'none';
+                list.style.display = '';
+                targets.forEach(function (width) {
+                    const row = document.createElement('div');
+                    const label = document.createElement('span');
+                    const value = document.createElement('span');
+                    row.className = 'tm-resolution';
+                    label.textContent = width + ' px';
+
+                    if (completed.has(width)) {
+                        value.textContent = 'Complete';
+                    } else if (width === current && stage === 'Extracting') {
+                        value.textContent = 'Extracting' + (progressText === '--%' ? '' : ' — ' + progressText);
+                    } else if (width === current && stage === 'Finalizing') {
+                        value.textContent = 'Finalizing';
+                    } else {
+                        value.textContent = 'Waiting';
+                    }
+
+                    row.append(label, value);
+                    list.append(row);
+                });
+            }
+
+            function render(data) {
+                const availableValue = get(data, 'available', 'Available');
+                const available = availableValue === null ? true : Boolean(availableValue);
+                const stage = get(data, 'stage', 'Stage') || 'Idle';
+                const activeArea = page.querySelector('#tmActiveArea');
+                const idleArea = page.querySelector('#tmIdleArea');
+                const dot = page.querySelector('#tmDot');
+
+                if (!available) {
                     activeArea.style.display = 'none';
                     idleArea.style.display = '';
                     dot.classList.remove('active');
-                    setText('#tmState', 'Idle');
+                    setText('#tmState', 'Unavailable');
+                    setText('#tmTitle', 'Monitor unavailable');
+                    idleArea.textContent = get(data, 'diagnostic', 'Diagnostic')
+                        || 'Trickplay process inspection is unavailable.';
+                    return;
+                }
+
+                if (stage === 'Idle') {
+                    activeArea.style.display = 'none';
+                    idleArea.style.display = '';
+                    dot.classList.remove('active');
+                    setText('#tmState', stage);
                     setText('#tmTitle', 'Waiting for trickplay…');
 
                     const diag = get(data, 'diagnostic', 'Diagnostic');
-                    idleArea.textContent = diag || 'No active trickplay FFmpeg job detected.';
+                    idleArea.textContent = diag
+                        || 'No active Trickplay generation detected.';
                     return;
                 }
 
                 activeArea.style.display = '';
                 idleArea.style.display = 'none';
-                dot.classList.add('active');
-                setText('#tmState', 'Generating');
-
-                const name = get(data, 'itemName', 'ItemName') || 'Unknown item';
-                const year = get(data, 'productionYear', 'ProductionYear');
-                setText('#tmTitle', year ? name + ' (' + year + ')' : name);
+                dot.classList.toggle('active', stage === 'Extracting' || stage === 'Finalizing');
+                setText('#tmState', stage);
+                setText('#tmTitle', itemTitle(data));
 
                 const progress = get(data, 'progressPercent', 'ProgressPercent');
                 const progressNumber = Number(progress);
-                const safeProgress = Number.isFinite(progressNumber)
+                const hasProgress = progress !== null
+                    && progress !== undefined
+                    && Number.isFinite(progressNumber);
+                const safeProgress = hasProgress
                     ? Math.max(0, Math.min(100, progressNumber))
                     : 0;
 
-                document.querySelector('#tmProgressFill').style.width = safeProgress + '%';
-                setText('#tmPercent', Number.isFinite(progressNumber) ? progressNumber.toFixed(2) + '%' : '--%');
+                page.querySelector('#tmProgressFill').style.width = safeProgress + '%';
+                const progressText = hasProgress ? '~' + progressNumber.toFixed(2) + '%' : '--%';
+                setText('#tmPercent', progressText);
+                renderResolutions(data, stage, progressText);
 
                 const generated = get(data, 'generatedFrames', 'GeneratedFrames');
                 const expected = get(data, 'expectedFrames', 'ExpectedFrames');
@@ -294,29 +411,79 @@
                 setText('#tmInterval', interval ? '1 image / ' + Number(interval).toFixed(Number(interval) % 1 ? 2 : 0) + 's' : '--');
 
                 const rate = get(data, 'imagesPerSecond', 'ImagesPerSecond');
-                setText('#tmSpeed', rate ? Number(rate).toFixed(3) + ' img/s' : 'Calculating…');
+                const rateNumber = Number(rate);
+                const hasRate = rate !== null && rate !== undefined && Number.isFinite(rateNumber);
+                setText('#tmSpeed', hasRate
+                    ? (rateNumber > 0 ? rateNumber.toFixed(3) + ' img/s' : 'Stalled')
+                    : 'Calculating…');
 
                 const elapsed = get(data, 'elapsedSeconds', 'ElapsedSeconds');
                 const eta = get(data, 'etaSeconds', 'EtaSeconds');
                 setText('#tmElapsed', seconds(elapsed));
-                setText('#tmEta', eta !== null && eta !== undefined ? seconds(eta) : 'Calculating…');
-                setText('#tmFinish', eta !== null && eta !== undefined ? finishTime(eta) : 'Calculating…');
-
-                const path = get(data, 'inputPath', 'InputPath');
-                const pid = get(data, 'processId', 'ProcessId');
-                setText('#tmPath', (path || '') + (pid ? '  •  FFmpeg PID ' + pid : ''));
+                const waitingForRate = !hasRate;
+                const stalled = hasRate && rateNumber === 0;
+                setText('#tmEta', eta !== null && eta !== undefined
+                    ? '~' + seconds(eta)
+                    : (stalled ? 'Stalled' : (waitingForRate ? 'Calculating…' : '--')));
+                setText('#tmFinish', eta !== null && eta !== undefined
+                    ? '~' + finishTime(eta)
+                    : (stalled ? 'Stalled' : (waitingForRate ? 'Calculating…' : '--')));
 
                 const diag = get(data, 'diagnostic', 'Diagnostic');
-                setText('#tmDiagnostic', diag || '');
+                if (stage === 'Finalizing') {
+                    setText('#tmSpeed', '--');
+                    setText('#tmEta', '--');
+                    setText('#tmFinish', '--');
+                    setText('#tmDiagnostic', diag || 'Building tiles and saving metadata…');
+                } else if (stage === 'Completed') {
+                    setText('#tmSpeed', '--');
+                    setText('#tmEta', 'Complete');
+                    setText('#tmFinish', '--');
+                    setText('#tmDiagnostic', diag || 'Trickplay data was saved successfully.');
+                } else if (stage === 'Unknown') {
+                    setText('#tmSpeed', '--');
+                    setText('#tmEta', 'Unknown');
+                    setText('#tmFinish', '--');
+                    setText('#tmDiagnostic', diag || 'Jellyfin completion metadata could not be confirmed.');
+                } else {
+                    setText('#tmDiagnostic', diag || '');
+                }
+            }
+
+            function renderSummary(data) {
+                const available = Boolean(get(data, 'available', 'Available'));
+                const grid = page.querySelector('#tmSummaryGrid');
+                if (!available) {
+                    grid.style.display = 'none';
+                    setText('#tmSummaryState', 'Unavailable');
+                    setText('#tmSummaryNote', get(data, 'diagnostic', 'Diagnostic') || 'Could not read stored Trickplay metadata.');
+                    return;
+                }
+
+                grid.style.display = '';
+                setText('#tmSummaryState', get(data, 'partial', 'Partial') ? 'Partial' : 'Current');
+                setText('#tmLibraryVideos', Number(get(data, 'libraryVideoCount', 'LibraryVideoCount')).toLocaleString());
+                setText('#tmVideosWithTrickplay', Number(get(data, 'videosWithTrickplay', 'VideosWithTrickplay')).toLocaleString());
+                setText('#tmStoredResolutions', Number(get(data, 'storedResolutionRecords', 'StoredResolutionRecords')).toLocaleString());
+
+                const widths = getArray(data, 'configuredWidths', 'ConfiguredWidths');
+                const updated = new Date(get(data, 'updatedAtUtc', 'UpdatedAtUtc'));
+                const details = [
+                    widths.length ? 'Configured: ' + widths.join(', ') + ' px.' : '',
+                    Number.isNaN(updated.getTime()) ? '' : 'Updated ' + updated.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) + '.',
+                    get(data, 'partial', 'Partial') ? 'The metadata safety limit was reached.' : '',
+                    'Counts saved metadata only; this is not an eligibility or completion percentage.'
+                ];
+                setText('#tmSummaryNote', details.filter(Boolean).join(' '));
             }
 
             function renderError(error) {
-                document.querySelector('#tmActiveArea').style.display = 'none';
-                document.querySelector('#tmIdleArea').style.display = '';
-                document.querySelector('#tmDot').classList.remove('active');
+                page.querySelector('#tmActiveArea').style.display = 'none';
+                page.querySelector('#tmIdleArea').style.display = '';
+                page.querySelector('#tmDot').classList.remove('active');
                 setText('#tmState', 'Error');
                 setText('#tmTitle', 'Monitor unavailable');
-                document.querySelector('#tmIdleArea').textContent =
+                page.querySelector('#tmIdleArea').textContent =
                     'Could not read Trickplay Monitor status. Check the Jellyfin server log.';
                 console.error('Trickplay Monitor:', error);
             }
@@ -336,16 +503,39 @@
                 }
             }
 
+            async function refreshSummary() {
+                if (summaryRequestInFlight) return;
+                summaryRequestInFlight = true;
+
+                try {
+                    const url = ApiClient.getUrl('TrickplayMonitor/LibrarySummary');
+                    renderSummary(await ApiClient.getJSON(url));
+                } catch (error) {
+                    page.querySelector('#tmSummaryGrid').style.display = 'none';
+                    setText('#tmSummaryState', 'Unavailable');
+                    setText('#tmSummaryNote', 'Could not read the cached library summary.');
+                    console.error('Trickplay Monitor summary:', error);
+                } finally {
+                    summaryRequestInFlight = false;
+                }
+            }
+
             function start() {
                 if (timer !== null) return;
                 refresh();
+                refreshSummary();
                 timer = window.setInterval(refresh, 1000);
+                summaryTimer = window.setInterval(refreshSummary, 300000);
             }
 
             function stop() {
                 if (timer !== null) {
                     window.clearInterval(timer);
                     timer = null;
+                }
+                if (summaryTimer !== null) {
+                    window.clearInterval(summaryTimer);
+                    summaryTimer = null;
                 }
             }
 

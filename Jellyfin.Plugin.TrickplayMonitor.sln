@@ -4,6 +4,8 @@ VisualStudioVersion = 17.0.31903.59
 MinimumVisualStudioVersion = 10.0.40219.1
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Jellyfin.Plugin.TrickplayMonitor", "Jellyfin.Plugin.TrickplayMonitor\Jellyfin.Plugin.TrickplayMonitor.csproj", "{A76AC2D3-BF85-4B4F-BF1D-AB8D2536E906}"
 EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Jellyfin.Plugin.TrickplayMonitor.Tests", "Jellyfin.Plugin.TrickplayMonitor.Tests\Jellyfin.Plugin.TrickplayMonitor.Tests.csproj", "{4BB8E847-4FE9-4F50-960A-3E2E20560FF0}"
+EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution
 		Debug|Any CPU = Debug|Any CPU
@@ -14,5 +16,9 @@ Global
 		{A76AC2D3-BF85-4B4F-BF1D-AB8D2536E906}.Debug|Any CPU.Build.0 = Debug|Any CPU
 		{A76AC2D3-BF85-4B4F-BF1D-AB8D2536E906}.Release|Any CPU.ActiveCfg = Release|Any CPU
 		{A76AC2D3-BF85-4B4F-BF1D-AB8D2536E906}.Release|Any CPU.Build.0 = Release|Any CPU
+		{4BB8E847-4FE9-4F50-960A-3E2E20560FF0}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{4BB8E847-4FE9-4F50-960A-3E2E20560FF0}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{4BB8E847-4FE9-4F50-960A-3E2E20560FF0}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{4BB8E847-4FE9-4F50-960A-3E2E20560FF0}.Release|Any CPU.Build.0 = Release|Any CPU
 	EndGlobalSection
 EndGlobal
