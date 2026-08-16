@@ -18,14 +18,23 @@ namespace Jellyfin.Plugin.TrickplayMonitor.Api;
 public sealed class TrickplayMonitorController : ControllerBase
 {
     private readonly TrickplayMonitorService _monitor;
+    private readonly TrickplayHistoryService _history;
+    private readonly TrickplayIntegrityService _integrity;
 
     /// <summary>
     /// Initializes a new instance of the <see cref="TrickplayMonitorController"/> class.
     /// </summary>
     /// <param name="monitor">Trickplay monitor service.</param>
-    public TrickplayMonitorController(TrickplayMonitorService monitor)
+    /// <param name="history">Bounded history service.</param>
+    /// <param name="integrity">On-demand integrity service.</param>
+    public TrickplayMonitorController(
+        TrickplayMonitorService monitor,
+        TrickplayHistoryService history,
+        TrickplayIntegrityService integrity)
     {
         _monitor = monitor;
+        _history = history;
+        _integrity = integrity;
     }
 
     /// <summary>
@@ -52,5 +61,29 @@ public sealed class TrickplayMonitorController : ControllerBase
     public async Task<ActionResult<TrickplayLibrarySummary>> GetLibrarySummary(CancellationToken cancellationToken)
     {
         return Ok(await _monitor.GetLibrarySummaryAsync(cancellationToken).ConfigureAwait(false));
+    }
+
+    /// <summary>
+    /// Gets the bounded observed generation history.
+    /// </summary>
+    [HttpGet("History")]
+    [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
+    [ProducesResponseType(typeof(IReadOnlyList<TrickplayHistoryEntry>), StatusCodes.Status200OK)]
+    public ActionResult<IReadOnlyList<TrickplayHistoryEntry>> GetHistory()
+    {
+        return Ok(_history.GetHistory());
+    }
+
+    /// <summary>
+    /// Runs a read-only integrity check for one item.
+    /// </summary>
+    [HttpGet("Integrity/{itemId:guid}")]
+    [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
+    [ProducesResponseType(typeof(TrickplayIntegrityReport), StatusCodes.Status200OK)]
+    public async Task<ActionResult<TrickplayIntegrityReport>> GetIntegrity(
+        Guid itemId,
+        CancellationToken cancellationToken)
+    {
+        return Ok(await _integrity.CheckAsync(itemId, cancellationToken).ConfigureAwait(false));
     }
 }

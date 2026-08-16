@@ -37,6 +37,7 @@ public sealed partial class TrickplayMonitorService : IDisposable
     private readonly IApplicationPaths _applicationPaths;
     private readonly IServerConfigurationManager _configurationManager;
     private readonly ProcessElapsedTracker _elapsedTracker;
+    private readonly TrickplayHistoryService _historyService;
     private readonly ILibraryManager _libraryManager;
     private readonly ILogger<TrickplayMonitorService> _logger;
     private readonly RollingRateTracker _rateTracker;
@@ -62,18 +63,21 @@ public sealed partial class TrickplayMonitorService : IDisposable
     /// <param name="applicationPaths">Jellyfin application paths.</param>
     /// <param name="configurationManager">Jellyfin server configuration.</param>
     /// <param name="trickplayManager">Jellyfin Trickplay manager.</param>
+    /// <param name="historyService">Bounded generation history.</param>
     /// <param name="logger">Logger.</param>
     public TrickplayMonitorService(
         ILibraryManager libraryManager,
         IApplicationPaths applicationPaths,
         IServerConfigurationManager configurationManager,
         ITrickplayManager trickplayManager,
+        TrickplayHistoryService historyService,
         ILogger<TrickplayMonitorService> logger)
         : this(
             libraryManager,
             applicationPaths,
             configurationManager,
             trickplayManager,
+            historyService,
             logger,
             TimeProvider.System)
     {
@@ -84,6 +88,7 @@ public sealed partial class TrickplayMonitorService : IDisposable
         IApplicationPaths applicationPaths,
         IServerConfigurationManager configurationManager,
         ITrickplayManager trickplayManager,
+        TrickplayHistoryService historyService,
         ILogger<TrickplayMonitorService> logger,
         TimeProvider timeProvider)
     {
@@ -91,6 +96,7 @@ public sealed partial class TrickplayMonitorService : IDisposable
         _applicationPaths = applicationPaths;
         _configurationManager = configurationManager;
         _trickplayManager = trickplayManager;
+        _historyService = historyService;
         _logger = logger;
         _timeProvider = timeProvider;
         _rateTracker = new RollingRateTracker(timeProvider);
@@ -355,12 +361,25 @@ public sealed partial class TrickplayMonitorService : IDisposable
         }
         else
         {
+            var now = _timeProvider.GetTimestamp();
+            var sameItem = _trackedExtraction?.TerminalStage is null
+                && _trackedExtraction?.Snapshot.ItemId.HasValue == true
+                && _trackedExtraction.Snapshot.ItemId == status.ItemId;
+            if (_trackedExtraction is not null && !sameItem)
+            {
+                SetTerminalStage(_trackedExtraction, UnknownStage, now);
+            }
+
+            var startedAtUtc = sameItem
+                ? _trackedExtraction!.StartedAtUtc
+                : _timeProvider.GetUtcNow() - TimeSpan.FromSeconds(status.ElapsedSeconds ?? 0D);
             _trackedExtraction = new TrackedExtraction(
                 job.SampleKey,
                 CloneStatus(status),
                 baselineWidths,
                 baselineKnown,
-                _timeProvider.GetTimestamp());
+                now,
+                startedAtUtc);
         }
 
         return status;
@@ -726,10 +745,32 @@ public sealed partial class TrickplayMonitorService : IDisposable
     private static string AppendDiagnostic(string? existing, string message)
         => string.IsNullOrWhiteSpace(existing) ? message : existing + " " + message;
 
-    private static void SetTerminalStage(TrackedExtraction tracked, string stage, long timestamp)
+    private void SetTerminalStage(TrackedExtraction tracked, string stage, long timestamp)
     {
+        if (tracked.TerminalStage is not null)
+        {
+            return;
+        }
+
         tracked.TerminalStage = stage;
         tracked.TerminalSince = timestamp;
+        LogGenerationOutcome(_logger, tracked.Snapshot.ItemId, stage);
+        var finishedAtUtc = _timeProvider.GetUtcNow();
+        _historyService.Record(
+            new TrickplayHistoryEntry
+            {
+                ItemId = tracked.Snapshot.ItemId,
+                ItemName = tracked.Snapshot.ItemName ?? "Unknown item",
+                ProductionYear = tracked.Snapshot.ProductionYear,
+                StartedAtUtc = tracked.StartedAtUtc,
+                FinishedAtUtc = finishedAtUtc,
+                DurationSeconds = Math.Max(0D, (finishedAtUtc - tracked.StartedAtUtc).TotalSeconds),
+                Result = stage,
+                Widths = [.. tracked.Snapshot.CompletedWidths],
+                Diagnostic = stage == UnknownStage
+                    ? "Jellyfin completion metadata could not be confirmed."
+                    : null
+            });
     }
 
     /// <inheritdoc />
@@ -751,6 +792,9 @@ public sealed partial class TrickplayMonitorService : IDisposable
     [LoggerMessage(EventId = 4, Level = LogLevel.Debug, Message = "Failed to build the Trickplay library summary.")]
     private static partial void LogSummaryFailure(ILogger logger, Exception exception);
 
+    [LoggerMessage(EventId = 5, Level = LogLevel.Information, Message = "Observed Trickplay outcome {Stage} for item {ItemId}.")]
+    private static partial void LogGenerationOutcome(ILogger logger, Guid? itemId, string stage);
+
     private sealed class TrackedExtraction
     {
         public TrackedExtraction(
@@ -758,13 +802,15 @@ public sealed partial class TrickplayMonitorService : IDisposable
             TrickplayStatus snapshot,
             HashSet<int> baselineWidths,
             bool baselineKnown,
-            long lastMetadataCheck)
+            long lastMetadataCheck,
+            DateTimeOffset startedAtUtc)
         {
             Key = key;
             Snapshot = snapshot;
             BaselineWidths = baselineWidths;
             BaselineKnown = baselineKnown;
             LastMetadataCheck = lastMetadataCheck;
+            StartedAtUtc = startedAtUtc;
         }
 
         public ProcessSampleKey Key { get; }
@@ -776,6 +822,8 @@ public sealed partial class TrickplayMonitorService : IDisposable
         public bool BaselineKnown { get; }
 
         public long LastMetadataCheck { get; set; }
+
+        public DateTimeOffset StartedAtUtc { get; }
 
         public long? MissingSince { get; set; }
 

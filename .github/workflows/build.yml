@@ -47,8 +47,15 @@ jobs:
           --no-restore
           -o publish
 
+      - name: Package Jellyfin plugin
+        id: package
+        uses: oddstr13/jellyfin-plugin-repository-manager@9497a0a499416cc572ed2e07a391d9f943a37b4d # v1.1.1
+        with:
+          dotnet-target: net9.0
+
       - name: Upload plugin
         uses: actions/upload-artifact@v4
         with:
           name: TrickplayMonitor-plugin
-          path: publish/Jellyfin.Plugin.TrickplayMonitor.dll
+          path: ${{ steps.package.outputs.artifact }}
+          if-no-files-found: error

@@ -13,6 +13,8 @@ public sealed class PluginServiceRegistrator : IPluginServiceRegistrator
     /// <inheritdoc />
     public void RegisterServices(IServiceCollection serviceCollection, IServerApplicationHost applicationHost)
     {
+        serviceCollection.AddSingleton<TrickplayHistoryService>();
+        serviceCollection.AddSingleton<TrickplayIntegrityService>();
         serviceCollection.AddSingleton<TrickplayMonitorService>();
     }
 }

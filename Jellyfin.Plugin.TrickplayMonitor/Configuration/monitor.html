@@ -150,6 +150,19 @@
             font-size: .86em;
         }
 
+        #TrickplayMonitorPage .tm-actions {
+            display: flex;
+            gap: .6em;
+            align-items: center;
+            flex-wrap: wrap;
+        }
+
+        #TrickplayMonitorPage .tm-history {
+            display: grid;
+            gap: .55em;
+            margin-top: 1em;
+        }
+
         @media (max-width: 700px) {
             #TrickplayMonitorPage .tm-grid {
                 grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -258,6 +271,25 @@
                     Counts saved metadata only; this is not an eligibility or completion percentage.
                 </div>
             </div>
+
+            <div class="tm-card">
+                <div class="tm-top">
+                    <div class="tm-title">Recent outcomes</div>
+                    <div class="tm-actions">
+                        <button is="emby-button" type="button" class="raised button-submit emby-button"
+                                id="tmIntegrityButton" disabled>
+                            Check last item
+                        </button>
+                    </div>
+                </div>
+                <div class="tm-diagnostic" id="tmIntegrityResult"></div>
+                <div class="tm-history" id="tmHistory">
+                    <div class="tm-summary-note">No observed outcomes yet.</div>
+                </div>
+                <div class="tm-summary-note">
+                    Keeps the latest 25 observed outcomes. Integrity checks run only when requested.
+                </div>
+            </div>
         </div>
     </div>
 
@@ -268,6 +300,11 @@
             let summaryTimer = null;
             let requestInFlight = false;
             let summaryRequestInFlight = false;
+            let historyRequestInFlight = false;
+            let integrityRequestInFlight = false;
+            let currentItemId = null;
+            let canCheckIntegrity = false;
+            let lastStage = null;
 
             function get(data, camel, pascal) {
                 if (data && Object.prototype.hasOwnProperty.call(data, camel)) return data[camel];
@@ -355,6 +392,16 @@
                 const availableValue = get(data, 'available', 'Available');
                 const available = availableValue === null ? true : Boolean(availableValue);
                 const stage = get(data, 'stage', 'Stage') || 'Idle';
+                const previousStage = lastStage;
+                lastStage = stage;
+                currentItemId = get(data, 'itemId', 'ItemId') || currentItemId;
+                canCheckIntegrity = Boolean(currentItemId)
+                    && stage !== 'Extracting'
+                    && stage !== 'Finalizing';
+                page.querySelector('#tmIntegrityButton').disabled = !canCheckIntegrity || integrityRequestInFlight;
+                if ((stage === 'Completed' || stage === 'Unknown') && previousStage !== stage) {
+                    refreshHistory();
+                }
                 const activeArea = page.querySelector('#tmActiveArea');
                 const idleArea = page.querySelector('#tmIdleArea');
                 const dot = page.querySelector('#tmDot');
@@ -477,6 +524,65 @@
                 setText('#tmSummaryNote', details.filter(Boolean).join(' '));
             }
 
+            function renderHistory(data) {
+                const list = page.querySelector('#tmHistory');
+                const entries = Array.isArray(data) ? data.slice(0, 5) : [];
+                list.replaceChildren();
+                if (!entries.length) {
+                    const empty = document.createElement('div');
+                    empty.className = 'tm-summary-note';
+                    empty.textContent = 'No observed outcomes yet.';
+                    list.append(empty);
+                    return;
+                }
+
+                if (!currentItemId) {
+                    currentItemId = get(entries[0], 'itemId', 'ItemId');
+                    canCheckIntegrity = Boolean(currentItemId)
+                        && lastStage !== 'Extracting'
+                        && lastStage !== 'Finalizing';
+                    page.querySelector('#tmIntegrityButton').disabled = !canCheckIntegrity;
+                }
+
+                entries.forEach(function (entry) {
+                    const row = document.createElement('div');
+                    const label = document.createElement('span');
+                    const value = document.createElement('span');
+                    const name = get(entry, 'itemName', 'ItemName') || 'Unknown item';
+                    const year = get(entry, 'productionYear', 'ProductionYear');
+                    const result = get(entry, 'result', 'Result') || 'Unknown';
+                    const duration = get(entry, 'durationSeconds', 'DurationSeconds');
+                    row.className = 'tm-resolution';
+                    label.textContent = year ? name + ' (' + year + ')' : name;
+                    value.textContent = result + ' — ' + seconds(duration);
+                    row.append(label, value);
+                    list.append(row);
+                });
+            }
+
+            function renderIntegrity(data) {
+                const status = get(data, 'status', 'Status') || 'Unavailable';
+                const parts = [];
+                if (status === 'Healthy') {
+                    parts.push('Healthy: all metadata-implied tile files exist and are non-empty.');
+                } else {
+                    parts.push(get(data, 'diagnostic', 'Diagnostic') || ('Integrity result: ' + status + '.'));
+                }
+
+                if (Array.isArray(get(data, 'resolutions', 'Resolutions'))) {
+                    get(data, 'resolutions', 'Resolutions').forEach(function (resolution) {
+                        const width = get(resolution, 'width', 'Width');
+                        const found = get(resolution, 'existingTiles', 'ExistingTiles');
+                        const expected = get(resolution, 'expectedTiles', 'ExpectedTiles');
+                        const diagnostic = get(resolution, 'diagnostic', 'Diagnostic');
+                        parts.push(width + ' px: ' + found + ' / ' + expected + ' tiles.'
+                            + (diagnostic ? ' ' + diagnostic : ''));
+                    });
+                }
+
+                setText('#tmIntegrityResult', parts.join(' '));
+            }
+
             function renderError(error) {
                 page.querySelector('#tmActiveArea').style.display = 'none';
                 page.querySelector('#tmIdleArea').style.display = '';
@@ -520,12 +626,46 @@
                 }
             }
 
+            async function refreshHistory() {
+                if (historyRequestInFlight) return;
+                historyRequestInFlight = true;
+                try {
+                    const url = ApiClient.getUrl('TrickplayMonitor/History');
+                    renderHistory(await ApiClient.getJSON(url));
+                } catch (error) {
+                    console.error('Trickplay Monitor history:', error);
+                } finally {
+                    historyRequestInFlight = false;
+                }
+            }
+
+            async function checkIntegrity() {
+                if (!canCheckIntegrity || integrityRequestInFlight) return;
+                integrityRequestInFlight = true;
+                page.querySelector('#tmIntegrityButton').disabled = true;
+                setText('#tmIntegrityResult', 'Checking saved metadata and expected tile files…');
+                try {
+                    const url = ApiClient.getUrl('TrickplayMonitor/Integrity/' + encodeURIComponent(currentItemId));
+                    renderIntegrity(await ApiClient.getJSON(url));
+                } catch (error) {
+                    setText('#tmIntegrityResult', 'The integrity check could not be completed.');
+                    console.error('Trickplay Monitor integrity:', error);
+                } finally {
+                    integrityRequestInFlight = false;
+                    page.querySelector('#tmIntegrityButton').disabled = !canCheckIntegrity;
+                }
+            }
+
             function start() {
                 if (timer !== null) return;
                 refresh();
                 refreshSummary();
+                refreshHistory();
                 timer = window.setInterval(refresh, 1000);
-                summaryTimer = window.setInterval(refreshSummary, 300000);
+                summaryTimer = window.setInterval(function () {
+                    refreshSummary();
+                    refreshHistory();
+                }, 300000);
             }
 
             function stop() {
@@ -541,6 +681,7 @@
 
             page.addEventListener('pageshow', start);
             page.addEventListener('pagehide', stop);
+            page.querySelector('#tmIntegrityButton').addEventListener('click', checkIntegrity);
         })();
     </script>
 </div>

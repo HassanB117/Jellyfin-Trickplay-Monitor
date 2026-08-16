@@ -2,10 +2,10 @@
 
 Real-time **per-item** progress, finalization state, and ETA for Jellyfin trickplay generation.
 
-This is the first development build (`0.1.0`) of the plugin based on the working
-host-side monitor prototype.
+This is the `0.2.0` development line of the plugin based on the working host-side
+monitor prototype.
 
-## What v0.1 does
+## What v0.2 does
 
 - Detects Jellyfin's active trickplay FFmpeg process on Linux via `/proc`.
 - Reads the real source file, `fps=` extraction rate, and temporary `%08d.jpg` directory.
@@ -24,10 +24,15 @@ host-side monitor prototype.
 - Shows effective per-item resolutions when more than one width is configured.
 - Provides a cached library summary using Jellyfin metadata rather than scanning
   Trickplay files.
+- Keeps the latest 25 observed generation outcomes in Jellyfin's plugin configuration.
+- Runs read-only tile integrity checks for one requested item without a library-wide
+  filesystem scan.
 - Adds a live Jellyfin dashboard page.
 - Exposes two admin-only API endpoints:
   - `GET /TrickplayMonitor/Status`
   - `GET /TrickplayMonitor/LibrarySummary`
+  - `GET /TrickplayMonitor/History`
+  - `GET /TrickplayMonitor/Integrity/{itemId}`
 
 ## Target
 
@@ -37,7 +42,7 @@ host-side monitor prototype.
 
 The current public Jellyfin plugin template targets `net9.0`. The package references
 are pinned to Jellyfin 10.11.11 so the compiled shared-API references match that
-server version. A future repository package must separately declare its `targetAbi`.
+server version. Release metadata declares `targetAbi: 10.11.11.0`.
 
 ## Build
 
@@ -141,10 +146,10 @@ pattern are counted.
 
 It does **not** require access to the Docker socket.
 
-## v0.1 limitations
+## v0.2 limitations
 
 - Linux process detection only.
-- If more than one trickplay extraction process exists simultaneously, v0.1 shows
+- If more than one trickplay extraction process exists simultaneously, v0.2 shows
   the oldest active one.
 - Expected frame count, progress, and ETA are estimates (`duration × extraction fps`).
 - In keyframe-only mode, expected frames, progress, and ETA are deliberately reported
@@ -159,7 +164,20 @@ It does **not** require access to the Docker socket.
 - Existing metadata at the same width is not treated as proof that a new run finished.
 - Library summary counts include all non-virtual library videos, including videos
   that may not currently be eligible for Trickplay generation.
+- History includes only outcomes observed while the status endpoint was polling and
+  is capped at 25 entries.
+- Jellyfin does not expose the retained FFmpeg exit code or exact internal failure
+  reason. The plugin therefore reports unconfirmed outcomes as `Unknown`, not failed.
+- Integrity checking is intentionally manual and per-item. It never repairs or
+  deletes files.
 - Media and temporary filesystem paths are not exposed by the status API.
+
+## Release packaging
+
+`build.yaml` follows the official Jellyfin plugin metadata format. The runtime
+artifact list contains only the plugin DLL; JPRM adds the required `meta.json` to the
+Jellyfin-compatible ZIP. Pushing a version tag such as `v0.2.0.0` creates a GitHub
+release after the strict build, tests, and formatting checks pass.
 
 ## Plugin ID
 

@@ -1,0 +1,58 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    permissions:
+      contents: write
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup .NET 9
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 9.0.x
+
+      - name: Read version from tag
+        id: version
+        shell: bash
+        run: echo "value=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
+
+      - name: Restore
+        run: dotnet restore Jellyfin.Plugin.TrickplayMonitor.sln
+
+      - name: Build and test
+        run: >
+          dotnet test Jellyfin.Plugin.TrickplayMonitor.sln
+          -c Release
+          --no-restore
+          --warnaserror
+          -p:AnalysisLevel=latest-all
+
+      - name: Verify formatting
+        run: dotnet format Jellyfin.Plugin.TrickplayMonitor.sln --verify-no-changes --no-restore
+
+      - name: Package Jellyfin plugin
+        id: package
+        uses: oddstr13/jellyfin-plugin-repository-manager@9497a0a499416cc572ed2e07a391d9f943a37b4d # v1.1.1
+        with:
+          dotnet-target: net9.0
+          version: ${{ steps.version.outputs.value }}
+
+      - name: Create GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: >
+          gh release create "$GITHUB_REF_NAME"
+          "${{ steps.package.outputs.artifact }}"
+          --verify-tag
+          --generate-notes
