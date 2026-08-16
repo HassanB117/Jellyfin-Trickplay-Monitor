@@ -1,0 +1,358 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <title>Trickplay Monitor</title>
+</head>
+<body>
+<div id="TrickplayMonitorPage"
+     data-role="page"
+     class="page type-interior pluginConfigurationPage"
+     data-require="emby-button">
+
+    <style>
+        #TrickplayMonitorPage .tm-wrap {
+            max-width: 900px;
+        }
+
+        #TrickplayMonitorPage .tm-card {
+            margin-top: 1.5em;
+            padding: 1.5em;
+            border-radius: 14px;
+            background: rgba(255, 255, 255, 0.055);
+        }
+
+        #TrickplayMonitorPage .tm-top {
+            display: flex;
+            justify-content: space-between;
+            gap: 1em;
+            align-items: center;
+            flex-wrap: wrap;
+        }
+
+        #TrickplayMonitorPage .tm-title {
+            font-size: 1.55em;
+            font-weight: 700;
+            word-break: break-word;
+        }
+
+        #TrickplayMonitorPage .tm-state {
+            display: inline-flex;
+            gap: .45em;
+            align-items: center;
+            font-weight: 600;
+        }
+
+        #TrickplayMonitorPage .tm-dot {
+            width: .72em;
+            height: .72em;
+            border-radius: 50%;
+            background: #777;
+            display: inline-block;
+        }
+
+        #TrickplayMonitorPage .tm-dot.active {
+            background: #35d07f;
+            box-shadow: 0 0 12px rgba(53, 208, 127, .65);
+        }
+
+        #TrickplayMonitorPage .tm-progress-row {
+            display: flex;
+            align-items: center;
+            gap: 1em;
+            margin: 1.6em 0 .75em;
+        }
+
+        #TrickplayMonitorPage .tm-progress {
+            flex: 1;
+            height: 17px;
+            overflow: hidden;
+            border-radius: 999px;
+            background: rgba(255, 255, 255, .10);
+        }
+
+        #TrickplayMonitorPage .tm-progress-fill {
+            height: 100%;
+            width: 0%;
+            border-radius: inherit;
+            background: linear-gradient(90deg, #00a4dc, #35d07f);
+            transition: width .45s ease;
+        }
+
+        #TrickplayMonitorPage .tm-percent {
+            min-width: 5.5em;
+            text-align: right;
+            font-size: 1.25em;
+            font-weight: 700;
+        }
+
+        #TrickplayMonitorPage .tm-grid {
+            display: grid;
+            grid-template-columns: repeat(3, minmax(0, 1fr));
+            gap: .8em;
+            margin-top: 1.25em;
+        }
+
+        #TrickplayMonitorPage .tm-stat {
+            padding: 1em;
+            border-radius: 10px;
+            background: rgba(0, 0, 0, .16);
+        }
+
+        #TrickplayMonitorPage .tm-label {
+            font-size: .86em;
+            opacity: .68;
+            margin-bottom: .28em;
+        }
+
+        #TrickplayMonitorPage .tm-value {
+            font-size: 1.12em;
+            font-weight: 600;
+            overflow-wrap: anywhere;
+        }
+
+        #TrickplayMonitorPage .tm-path {
+            margin-top: 1.2em;
+            opacity: .62;
+            font-size: .86em;
+            overflow-wrap: anywhere;
+        }
+
+        #TrickplayMonitorPage .tm-diagnostic {
+            margin-top: 1em;
+            color: #e5b567;
+        }
+
+        #TrickplayMonitorPage .tm-idle {
+            padding: 2.25em 1em;
+            text-align: center;
+            opacity: .75;
+        }
+
+        @media (max-width: 700px) {
+            #TrickplayMonitorPage .tm-grid {
+                grid-template-columns: repeat(2, minmax(0, 1fr));
+            }
+        }
+
+        @media (max-width: 440px) {
+            #TrickplayMonitorPage .tm-grid {
+                grid-template-columns: 1fr;
+            }
+
+            #TrickplayMonitorPage .tm-progress-row {
+                gap: .65em;
+            }
+        }
+    </style>
+
+    <div data-role="content">
+        <div class="content-primary tm-wrap">
+            <div class="sectionTitleContainer">
+                <h2 class="sectionTitle">Trickplay Monitor</h2>
+            </div>
+
+            <p>
+                Live per-item trickplay progress measured from the JPEGs Jellyfin's FFmpeg process
+                is producing right now.
+            </p>
+
+            <div class="tm-card">
+                <div class="tm-top">
+                    <div class="tm-title" id="tmTitle">Waiting for trickplay…</div>
+                    <div class="tm-state">
+                        <span class="tm-dot" id="tmDot"></span>
+                        <span id="tmState">Idle</span>
+                    </div>
+                </div>
+
+                <div id="tmActiveArea" style="display:none;">
+                    <div class="tm-progress-row">
+                        <div class="tm-progress">
+                            <div class="tm-progress-fill" id="tmProgressFill"></div>
+                        </div>
+                        <div class="tm-percent" id="tmPercent">--%</div>
+                    </div>
+
+                    <div class="tm-grid">
+                        <div class="tm-stat">
+                            <div class="tm-label">Frames</div>
+                            <div class="tm-value" id="tmFrames">--</div>
+                        </div>
+                        <div class="tm-stat">
+                            <div class="tm-label">Interval</div>
+                            <div class="tm-value" id="tmInterval">--</div>
+                        </div>
+                        <div class="tm-stat">
+                            <div class="tm-label">Speed</div>
+                            <div class="tm-value" id="tmSpeed">--</div>
+                        </div>
+                        <div class="tm-stat">
+                            <div class="tm-label">Elapsed</div>
+                            <div class="tm-value" id="tmElapsed">--</div>
+                        </div>
+                        <div class="tm-stat">
+                            <div class="tm-label">ETA</div>
+                            <div class="tm-value" id="tmEta">--</div>
+                        </div>
+                        <div class="tm-stat">
+                            <div class="tm-label">Finishes around</div>
+                            <div class="tm-value" id="tmFinish">--</div>
+                        </div>
+                    </div>
+
+                    <div class="tm-path" id="tmPath"></div>
+                    <div class="tm-diagnostic" id="tmDiagnostic"></div>
+                </div>
+
+                <div class="tm-idle" id="tmIdleArea">
+                    No active trickplay FFmpeg job detected.
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <script type="text/javascript">
+        (function () {
+            const page = document.querySelector('#TrickplayMonitorPage');
+            let timer = null;
+            let requestInFlight = false;
+
+            function get(data, camel, pascal) {
+                if (data && Object.prototype.hasOwnProperty.call(data, camel)) return data[camel];
+                if (data && Object.prototype.hasOwnProperty.call(data, pascal)) return data[pascal];
+                return null;
+            }
+
+            function seconds(value) {
+                if (value === null || value === undefined || !Number.isFinite(Number(value))) return '--';
+                let total = Math.max(0, Math.round(Number(value)));
+                const hours = Math.floor(total / 3600);
+                total %= 3600;
+                const minutes = Math.floor(total / 60);
+                const secs = total % 60;
+
+                if (hours > 0) {
+                    return hours + ':' + String(minutes).padStart(2, '0') + ':' + String(secs).padStart(2, '0');
+                }
+
+                return String(minutes).padStart(2, '0') + ':' + String(secs).padStart(2, '0');
+            }
+
+            function finishTime(etaSeconds) {
+                if (etaSeconds === null || etaSeconds === undefined || !Number.isFinite(Number(etaSeconds))) return '--';
+                const date = new Date(Date.now() + Number(etaSeconds) * 1000);
+                return date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+            }
+
+            function setText(id, text) {
+                const el = document.querySelector(id);
+                if (el) el.textContent = text;
+            }
+
+            function render(data) {
+                const active = Boolean(get(data, 'active', 'Active'));
+                const activeArea = document.querySelector('#tmActiveArea');
+                const idleArea = document.querySelector('#tmIdleArea');
+                const dot = document.querySelector('#tmDot');
+
+                if (!active) {
+                    activeArea.style.display = 'none';
+                    idleArea.style.display = '';
+                    dot.classList.remove('active');
+                    setText('#tmState', 'Idle');
+                    setText('#tmTitle', 'Waiting for trickplay…');
+
+                    const diag = get(data, 'diagnostic', 'Diagnostic');
+                    idleArea.textContent = diag || 'No active trickplay FFmpeg job detected.';
+                    return;
+                }
+
+                activeArea.style.display = '';
+                idleArea.style.display = 'none';
+                dot.classList.add('active');
+                setText('#tmState', 'Generating');
+
+                const name = get(data, 'itemName', 'ItemName') || 'Unknown item';
+                const year = get(data, 'productionYear', 'ProductionYear');
+                setText('#tmTitle', year ? name + ' (' + year + ')' : name);
+
+                const progress = get(data, 'progressPercent', 'ProgressPercent');
+                const progressNumber = Number(progress);
+                const safeProgress = Number.isFinite(progressNumber)
+                    ? Math.max(0, Math.min(100, progressNumber))
+                    : 0;
+
+                document.querySelector('#tmProgressFill').style.width = safeProgress + '%';
+                setText('#tmPercent', Number.isFinite(progressNumber) ? progressNumber.toFixed(2) + '%' : '--%');
+
+                const generated = get(data, 'generatedFrames', 'GeneratedFrames');
+                const expected = get(data, 'expectedFrames', 'ExpectedFrames');
+                setText('#tmFrames', expected ? Number(generated).toLocaleString() + ' / ~' + Number(expected).toLocaleString() : Number(generated).toLocaleString() + ' / ?');
+
+                const interval = get(data, 'imageIntervalSeconds', 'ImageIntervalSeconds');
+                setText('#tmInterval', interval ? '1 image / ' + Number(interval).toFixed(Number(interval) % 1 ? 2 : 0) + 's' : '--');
+
+                const rate = get(data, 'imagesPerSecond', 'ImagesPerSecond');
+                setText('#tmSpeed', rate ? Number(rate).toFixed(3) + ' img/s' : 'Calculating…');
+
+                const elapsed = get(data, 'elapsedSeconds', 'ElapsedSeconds');
+                const eta = get(data, 'etaSeconds', 'EtaSeconds');
+                setText('#tmElapsed', seconds(elapsed));
+                setText('#tmEta', eta !== null && eta !== undefined ? seconds(eta) : 'Calculating…');
+                setText('#tmFinish', eta !== null && eta !== undefined ? finishTime(eta) : 'Calculating…');
+
+                const path = get(data, 'inputPath', 'InputPath');
+                const pid = get(data, 'processId', 'ProcessId');
+                setText('#tmPath', (path || '') + (pid ? '  •  FFmpeg PID ' + pid : ''));
+
+                const diag = get(data, 'diagnostic', 'Diagnostic');
+                setText('#tmDiagnostic', diag || '');
+            }
+
+            function renderError(error) {
+                document.querySelector('#tmActiveArea').style.display = 'none';
+                document.querySelector('#tmIdleArea').style.display = '';
+                document.querySelector('#tmDot').classList.remove('active');
+                setText('#tmState', 'Error');
+                setText('#tmTitle', 'Monitor unavailable');
+                document.querySelector('#tmIdleArea').textContent =
+                    'Could not read Trickplay Monitor status. Check the Jellyfin server log.';
+                console.error('Trickplay Monitor:', error);
+            }
+
+            async function refresh() {
+                if (requestInFlight) return;
+                requestInFlight = true;
+
+                try {
+                    const url = ApiClient.getUrl('TrickplayMonitor/Status');
+                    const data = await ApiClient.getJSON(url);
+                    render(data);
+                } catch (error) {
+                    renderError(error);
+                } finally {
+                    requestInFlight = false;
+                }
+            }
+
+            function start() {
+                if (timer !== null) return;
+                refresh();
+                timer = window.setInterval(refresh, 1000);
+            }
+
+            function stop() {
+                if (timer !== null) {
+                    window.clearInterval(timer);
+                    timer = null;
+                }
+            }
+
+            page.addEventListener('pageshow', start);
+            page.addEventListener('pagehide', stop);
+        })();
+    </script>
+</div>
+</body>
+</html>

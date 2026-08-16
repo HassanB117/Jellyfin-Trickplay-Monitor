@@ -1,0 +1,35 @@
+name: Build
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup .NET 9
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 9.0.x
+
+      - name: Restore
+        run: dotnet restore Jellyfin.Plugin.TrickplayMonitor.sln
+
+      - name: Publish
+        run: >
+          dotnet publish
+          Jellyfin.Plugin.TrickplayMonitor/Jellyfin.Plugin.TrickplayMonitor.csproj
+          -c Release
+          -o publish
+
+      - name: Upload plugin
+        uses: actions/upload-artifact@v4
+        with:
+          name: TrickplayMonitor-plugin
+          path: publish/Jellyfin.Plugin.TrickplayMonitor.dll
