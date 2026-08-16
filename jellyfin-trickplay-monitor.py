@@ -28,10 +28,81 @@ import re
 import subprocess
 import sys
 import time
+import shutil
 from collections import deque
 from dataclasses import dataclass
 from pathlib import PurePosixPath
 from typing import Deque, Dict, Optional, Tuple
+
+
+
+class C:
+    RESET = "\033[0m"
+    BOLD = "\033[1m"
+    DIM = "\033[2m"
+    CYAN = "\033[96m"
+    BLUE = "\033[94m"
+    GREEN = "\033[92m"
+    YELLOW = "\033[93m"
+    MAGENTA = "\033[95m"
+    RED = "\033[91m"
+    GRAY = "\033[90m"
+    WHITE = "\033[97m"
+
+
+def paint(text: str, *codes: str, enabled: bool = True) -> str:
+    if not enabled:
+        return text
+    return "".join(codes) + text + C.RESET
+
+
+def terminal_width(default: int = 80) -> int:
+    try:
+        return max(60, shutil.get_terminal_size((default, 24)).columns)
+    except Exception:
+        return default
+
+
+def truncate_middle(value: str, width: int) -> str:
+    if width <= 3 or len(value) <= width:
+        return value
+    left = max(1, (width - 1) // 2)
+    right = max(1, width - left - 1)
+    return value[:left] + "…" + value[-right:]
+
+
+class LiveScreen:
+    """Render one dashboard in-place instead of appending a new block each refresh."""
+
+    def __init__(self, enabled: bool = True):
+        self.enabled = enabled and sys.stdout.isatty()
+        self.started = False
+
+    def __enter__(self):
+        if self.enabled:
+            # Alternate screen + hide cursor. Most Linux terminals, SSH,
+            # Unraid web terminal, xterm, GNOME Terminal, etc. support this.
+            sys.stdout.write("\033[?1049h\033[?25l\033[2J\033[H")
+            sys.stdout.flush()
+            self.started = True
+        return self
+
+    def draw(self, content: str):
+        if self.enabled:
+            # Home cursor, draw current dashboard, clear anything left from
+            # the previous frame. No scrolling / no new "message".
+            sys.stdout.write("\033[H" + content + "\033[J")
+            sys.stdout.flush()
+        else:
+            # stdout is not an interactive terminal (e.g. redirected to a
+            # file/docker logs). True live rewriting is impossible there.
+            print(content, flush=True)
+
+    def __exit__(self, exc_type, exc, tb):
+        if self.started:
+            # Restore cursor and original terminal screen.
+            sys.stdout.write("\033[?25h\033[?1049l")
+            sys.stdout.flush()
 
 
 @dataclass
@@ -274,10 +345,23 @@ def format_duration(seconds: Optional[float]) -> str:
     return f"{minutes:02d}:{secs:02d}"
 
 
-def progress_bar(percent: float, width: int = 42) -> str:
+def progress_bar(percent: float, width: int = 42, color: bool = True) -> str:
     percent = max(0.0, min(100.0, percent))
     filled = int(round(width * percent / 100.0))
-    return "█" * filled + "░" * (width - filled)
+    done = "█" * filled
+    left = "░" * (width - filled)
+
+    if percent >= 90:
+        done_color = C.GREEN
+    elif percent >= 50:
+        done_color = C.CYAN
+    else:
+        done_color = C.BLUE
+
+    return (
+        paint(done, done_color, C.BOLD, enabled=color)
+        + paint(left, C.GRAY, enabled=color)
+    )
 
 
 def human_interval_from_fps(fps: float) -> str:
@@ -285,10 +369,6 @@ def human_interval_from_fps(fps: float) -> str:
     if abs(interval - round(interval)) < 0.01:
         return f"{int(round(interval))}s"
     return f"{interval:.2f}s"
-
-
-def clear_screen():
-    print("\033[2J\033[H", end="")
 
 
 def get_rate(
@@ -315,17 +395,20 @@ def get_rate(
     return None
 
 
-def display(
+def build_display(
     job: TrickplayJob,
     count: Optional[int],
     duration: Optional[float],
     rate: Optional[float],
-    clear: bool,
-):
-    if clear:
-        clear_screen()
+    color: bool,
+) -> str:
+    width = terminal_width()
+    inner = min(74, max(54, width - 4))
+    bar_width = max(24, min(48, inner - 18))
 
     title = PurePosixPath(job.input_path).name
+    title = truncate_middle(title, inner - 16)
+
     expected = None
     percent = None
     eta = None
@@ -339,64 +422,110 @@ def display(
         if rate and rate > 0:
             eta = remaining / rate
 
-    print("🪄  JELLYFIN TRICKPLAY MONITOR")
-    print("=" * 62)
-    print()
-    print(f"Now processing: {title}")
-    print()
+    lines = []
+    lines.append(
+        paint("🪄  JELLYFIN TRICKPLAY MONITOR", C.CYAN, C.BOLD, enabled=color)
+    )
+    lines.append(paint("═" * inner, C.GRAY, enabled=color))
+    lines.append("")
+    lines.append(
+        paint("Now processing  ", C.GRAY, enabled=color)
+        + paint(title, C.MAGENTA, C.BOLD, enabled=color)
+    )
+    lines.append("")
 
     if percent is not None:
-        print(f"[{progress_bar(percent)}]  {percent:6.2f}%")
+        pct_color = C.GREEN if percent >= 90 else (C.CYAN if percent >= 50 else C.BLUE)
+        lines.append(
+            "["
+            + progress_bar(percent, bar_width, color=color)
+            + "]  "
+            + paint(f"{percent:6.2f}%", pct_color, C.BOLD, enabled=color)
+        )
     else:
-        print(f"[{'?' * 42}]   --.--%")
+        lines.append(
+            "["
+            + paint("?" * bar_width, C.GRAY, enabled=color)
+            + "]  "
+            + paint("--.--%", C.GRAY, enabled=color)
+        )
 
-    print()
+    lines.append("")
+
+    def row(label: str, value: str, value_color: str = C.WHITE):
+        return (
+            paint(f"{label:<12}", C.GRAY, enabled=color)
+            + paint(value, value_color, enabled=color)
+        )
 
     if expected is not None and count is not None:
-        print(f"Frames:      {count:,} / ~{expected:,}")
+        lines.append(row("Frames", f"{count:,} / ~{expected:,}", C.WHITE))
     elif count is not None:
-        print(f"Frames:      {count:,} / unknown")
+        lines.append(row("Frames", f"{count:,} / unknown", C.YELLOW))
     else:
-        print("Frames:      unavailable")
+        lines.append(row("Frames", "unavailable", C.RED))
 
-    print(f"Interval:    1 image / {human_interval_from_fps(job.fps)}")
-    print(f"Video:       {format_duration(duration)}")
-    print(f"Elapsed:     {format_duration(job.elapsed_seconds)}")
+    lines.append(row("Interval", f"1 image / {human_interval_from_fps(job.fps)}"))
+    lines.append(row("Video", format_duration(duration)))
+    lines.append(row("Elapsed", format_duration(job.elapsed_seconds)))
 
     if rate:
-        print(f"Speed:       {rate:.3f} images/sec")
+        lines.append(row("Speed", f"{rate:.3f} images/sec", C.CYAN))
     else:
-        print("Speed:       calculating…")
+        lines.append(row("Speed", "calculating…", C.YELLOW))
 
     if eta is not None:
         finish = dt.datetime.now().astimezone() + dt.timedelta(seconds=eta)
-        print(f"ETA:         {format_duration(eta)}")
-        print(f"Finishes:    ~{finish.strftime('%H:%M:%S')}")
+        lines.append(row("ETA", format_duration(eta), C.YELLOW))
+        lines.append(row("Finishes", f"~{finish.strftime('%H:%M:%S')}", C.GREEN))
     else:
-        print("ETA:         calculating…")
+        lines.append(row("ETA", "calculating…", C.YELLOW))
+        lines.append(row("Finishes", "calculating…", C.YELLOW))
 
-    print()
-    print(f"Temp frames: {job.temp_dir}")
-    print(f"PID:         {job.pid}")
-    print()
-    print("Estimate = actual temp JPEGs produced / expected JPEGs for the video.")
-    print("Ctrl+C to exit.")
+    lines.append("")
+    lines.append(
+        paint("PID          ", C.GRAY, enabled=color)
+        + paint(str(job.pid), C.DIM, enabled=color)
+    )
+    lines.append(
+        paint("Temp frames  ", C.GRAY, enabled=color)
+        + paint(truncate_middle(job.temp_dir, inner - 13), C.DIM, enabled=color)
+    )
+    lines.append("")
+    lines.append(
+        paint(
+            "Live estimate from Jellyfin's actual trickplay JPEG output.",
+            C.GRAY,
+            C.DIM,
+            enabled=color,
+        )
+    )
+    lines.append(
+        paint("Ctrl+C to exit.", C.GRAY, C.DIM, enabled=color)
+    )
+
+    return "\n".join(lines) + "\n"
 
 
-def display_idle(container: str, clear: bool):
-    if clear:
-        clear_screen()
-
-    print("🪄  JELLYFIN TRICKPLAY MONITOR")
-    print("=" * 62)
-    print()
-    print(f"Container: {container}")
-    print("No active trickplay FFmpeg job detected.")
-    print()
-    print("Start Jellyfin's “Generate Trickplay Images” scheduled task,")
-    print("or leave this monitor open until the next item begins.")
-    print()
-    print("Ctrl+C to exit.")
+def build_idle(container: str, color: bool) -> str:
+    width = terminal_width()
+    inner = min(74, max(54, width - 4))
+    lines = [
+        paint("🪄  JELLYFIN TRICKPLAY MONITOR", C.CYAN, C.BOLD, enabled=color),
+        paint("═" * inner, C.GRAY, enabled=color),
+        "",
+        paint("Container     ", C.GRAY, enabled=color)
+        + paint(container, C.WHITE, enabled=color),
+        "",
+        paint("● ", C.YELLOW, C.BOLD, enabled=color)
+        + paint("Waiting for a trickplay job…", C.YELLOW, enabled=color),
+        "",
+        "Start Jellyfin's “Generate Trickplay Images” scheduled task,",
+        "or leave this monitor open until the next item begins.",
+        "",
+        paint("Ctrl+C to exit.", C.GRAY, C.DIM, enabled=color),
+    ]
+    return "\n".join(lines) + "\n"
 
 
 def main():
@@ -411,18 +540,29 @@ def main():
     parser.add_argument(
         "--refresh", "-r",
         type=float,
-        default=2.0,
-        help="Refresh interval in seconds (default: 2)",
+        default=1.0,
+        help="Refresh interval in seconds (default: 1)",
     )
     parser.add_argument(
-        "--no-clear",
+        "--no-color",
         action="store_true",
-        help="Do not clear the terminal between refreshes",
+        help="Disable ANSI colors",
+    )
+    parser.add_argument(
+        "--no-live",
+        action="store_true",
+        help="Disable in-place terminal dashboard and print each refresh instead",
     )
     args = parser.parse_args()
 
-    if args.refresh < 0.5:
-        args.refresh = 0.5
+    if args.refresh < 0.25:
+        args.refresh = 0.25
+
+    color = (
+        not args.no_color
+        and "NO_COLOR" not in os.environ
+        and sys.stdout.isatty()
+    )
 
     ok, error = docker_ok(args.container)
     if not ok:
@@ -439,44 +579,46 @@ def main():
     last_job_key = None
 
     try:
-        while True:
-            job = find_job(args.container)
+        with LiveScreen(enabled=not args.no_live) as screen:
+            while True:
+                job = find_job(args.container)
 
-            if job is None:
-                display_idle(args.container, clear=not args.no_clear)
-                last_job_key = None
+                if job is None:
+                    screen.draw(build_idle(args.container, color=color))
+                    last_job_key = None
+                    time.sleep(args.refresh)
+                    continue
+
+                job_key = (job.pid, job.input_path)
+
+                if job_key != last_job_key:
+                    histories.setdefault(job_key, deque())
+                    last_job_key = job_key
+
+                if job.input_path not in duration_cache:
+                    duration_cache[job.input_path] = probe_duration(args.container, job)
+
+                duration = duration_cache[job.input_path]
+                count = count_jpegs(args.container, job.temp_dir)
+
+                history = histories.setdefault(job_key, deque())
+                rate = None
+                if count is not None:
+                    rate = get_rate(history, count, job.elapsed_seconds)
+
+                screen.draw(
+                    build_display(
+                        job=job,
+                        count=count,
+                        duration=duration,
+                        rate=rate,
+                        color=color,
+                    )
+                )
+
                 time.sleep(args.refresh)
-                continue
-
-            job_key = (job.pid, job.input_path)
-
-            if job_key != last_job_key:
-                histories.setdefault(job_key, deque())
-                last_job_key = job_key
-
-            if job.input_path not in duration_cache:
-                duration_cache[job.input_path] = probe_duration(args.container, job)
-
-            duration = duration_cache[job.input_path]
-            count = count_jpegs(args.container, job.temp_dir)
-
-            history = histories.setdefault(job_key, deque())
-            rate = None
-            if count is not None:
-                rate = get_rate(history, count, job.elapsed_seconds)
-
-            display(
-                job=job,
-                count=count,
-                duration=duration,
-                rate=rate,
-                clear=not args.no_clear,
-            )
-
-            time.sleep(args.refresh)
 
     except KeyboardInterrupt:
-        print("\n\nStopped.")
         return 0
 
 
