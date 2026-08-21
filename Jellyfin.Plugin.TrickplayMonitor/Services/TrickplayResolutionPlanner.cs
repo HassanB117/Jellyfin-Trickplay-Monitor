@@ -35,7 +35,7 @@ internal static class TrickplayResolutionPlanner
         IReadOnlyList<int> targetWidths,
         IReadOnlySet<int> completedWidths)
     {
-        if (parsedWidth is > 0)
+        if (parsedWidth is > 0 && targetWidths.Contains(parsedWidth.Value))
         {
             return parsedWidth;
         }

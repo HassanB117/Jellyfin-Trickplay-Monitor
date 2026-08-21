@@ -27,6 +27,14 @@ public sealed class TrickplayResolutionPlannerTests
     }
 
     [Fact]
+    public void ConfiguredFilterWidthFallsBackToSourceCappedTarget()
+    {
+        Assert.Equal(
+            478,
+            TrickplayResolutionPlanner.GetCurrentWidth(640, [320, 478], new HashSet<int> { 320 }));
+    }
+
+    [Fact]
     public void FirstMissingWidthIsCurrentWhenFilterOmitsSize()
     {
         Assert.Equal(
