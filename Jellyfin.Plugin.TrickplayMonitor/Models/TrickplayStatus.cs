@@ -51,6 +51,11 @@ public sealed class TrickplayStatus
     public IReadOnlyList<int> CompletedWidths { get; set; } = [];
 
     /// <summary>
+    /// Gets or sets observed widths whose newly saved output has been confirmed.
+    /// </summary>
+    public IReadOnlyList<int> ConfirmedWidths { get; set; } = [];
+
+    /// <summary>
     /// Gets or sets the generated JPEG frame count.
     /// </summary>
     public long GeneratedFrames { get; set; }
@@ -61,7 +66,7 @@ public sealed class TrickplayStatus
     public long? ExpectedFrames { get; set; }
 
     /// <summary>
-    /// Gets or sets the estimated per-item progress percentage.
+    /// Gets or sets the estimated extraction progress percentage for the current width.
     /// </summary>
     public double? ProgressPercent { get; set; }
 
@@ -81,7 +86,7 @@ public sealed class TrickplayStatus
     public double? ElapsedSeconds { get; set; }
 
     /// <summary>
-    /// Gets or sets estimated remaining time in seconds.
+    /// Gets or sets estimated remaining extraction time for the current width in seconds.
     /// </summary>
     public double? EtaSeconds { get; set; }
 

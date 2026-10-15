@@ -21,7 +21,7 @@ public sealed class TrickplayIntegrityReport
     public string? ItemName { get; set; }
 
     /// <summary>
-    /// Gets or sets the result: Healthy, Issues, NoData, NotFound, or Unavailable.
+    /// Gets or sets the result: FilesPresent, Issues, Incomplete, NoData, NotFound, or Unavailable.
     /// </summary>
     public string Status { get; set; } = "Unavailable";
 
@@ -62,7 +62,27 @@ public sealed class TrickplayIntegrityResolution
     public int ExistingTiles { get; set; }
 
     /// <summary>
-    /// Gets or sets a value indicating whether all expected tiles exist.
+    /// Gets or sets the number of tile files inspected.
+    /// </summary>
+    public int CheckedTiles { get; set; }
+
+    /// <summary>
+    /// Gets or sets the number of inspected tiles that are missing.
+    /// </summary>
+    public int MissingTiles { get; set; }
+
+    /// <summary>
+    /// Gets or sets the number of inspected tiles that are empty.
+    /// </summary>
+    public int EmptyTiles { get; set; }
+
+    /// <summary>
+    /// Gets or sets a value indicating whether every expected tile was inspected.
+    /// </summary>
+    public bool CheckComplete { get; set; }
+
+    /// <summary>
+    /// Gets or sets a value indicating whether all expected tiles exist and are non-empty. This does not verify image decoding.
     /// </summary>
     public bool Healthy { get; set; }
 

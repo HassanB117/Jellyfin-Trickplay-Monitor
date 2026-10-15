@@ -29,7 +29,7 @@ public sealed class Plugin : BasePlugin<PluginConfiguration>, IHasWebPages
     public override string Name => "Trickplay Monitor";
 
     /// <inheritdoc />
-    public override string Description => "Live per-item progress and completion status for Jellyfin trickplay generation.";
+    public override string Description => "Background progress, observed history, and tile-file checks for Jellyfin 12 Trickplay generation.";
 
     /// <inheritdoc />
     public override Guid Id => Guid.Parse("3f3dc06b-8c39-4fe1-9053-f5c8340d18a6");

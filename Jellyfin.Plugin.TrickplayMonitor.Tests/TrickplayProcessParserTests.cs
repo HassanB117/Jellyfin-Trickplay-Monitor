@@ -55,6 +55,7 @@ public sealed class TrickplayProcessParserTests
     [Theory]
     [InlineData("fps=0.1,scale_vaapi=w=640:h=360:format=nv12", 640)]
     [InlineData("fps=0.1,scale_qsv=w=640:h=360:format=nv12", 640)]
+    [InlineData("setpts=N/23.976/TB,fps=0.1,scale_qsv=w=640:h=360:format=nv12", 640)]
     [InlineData("fps=0.1,libplacebo=tonemapping=bt.2390:format=yuv420p:w=960:h=540", 960)]
     public void TryParseReadsHardwareFilterWidth(string filter, int expectedWidth)
     {

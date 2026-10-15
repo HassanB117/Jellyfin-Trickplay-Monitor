@@ -21,6 +21,7 @@ public sealed partial class TrickplayMonitorService : IDisposable
     private const int MaximumCommandLineBytes = 1024 * 1024;
     private const int SummaryMaximumRecords = 10000;
     private const int SummaryPageSize = 1000;
+    private const int MaximumPendingObservations = 24;
     private const string CompletedStage = "Completed";
     private const string ExtractingStage = "Extracting";
     private const string FinalizingStage = "Finalizing";
@@ -31,7 +32,7 @@ public sealed partial class TrickplayMonitorService : IDisposable
     private static readonly TimeSpan FailureLogInterval = TimeSpan.FromMinutes(1);
     private static readonly TimeSpan MetadataCheckInterval = TimeSpan.FromSeconds(3);
     private static readonly TimeSpan ReconciliationTimeout = TimeSpan.FromSeconds(90);
-    private static readonly TimeSpan StatusCacheDuration = TimeSpan.FromMilliseconds(900);
+    private static readonly TimeSpan CompletionSettleDuration = TimeSpan.FromSeconds(5);
     private static readonly TimeSpan SummaryCacheDuration = TimeSpan.FromMinutes(10);
     private static readonly TimeSpan SummaryFailureCacheDuration = TimeSpan.FromSeconds(30);
     private readonly IApplicationPaths _applicationPaths;
@@ -47,8 +48,9 @@ public sealed partial class TrickplayMonitorService : IDisposable
     private readonly SemaphoreSlim _summaryGate = new(1, 1);
     private readonly TimeProvider _timeProvider;
     private readonly ITrickplayManager _trickplayManager;
+    private readonly Func<TrickplayProcessInfo?>? _findActiveJob;
+    private readonly List<TrackedExtraction> _pendingExtractions = [];
     private TrickplayStatus? _cachedStatus;
-    private long _cachedStatusTimestamp;
     private TrickplayLibrarySummary? _cachedSummary;
     private long _cachedSummaryTimestamp;
     private bool _hasLoggedInspectionFailure;
@@ -90,7 +92,8 @@ public sealed partial class TrickplayMonitorService : IDisposable
         ITrickplayManager trickplayManager,
         TrickplayHistoryService historyService,
         ILogger<TrickplayMonitorService> logger,
-        TimeProvider timeProvider)
+        TimeProvider timeProvider,
+        Func<TrickplayProcessInfo?>? findActiveJob = null)
     {
         _libraryManager = libraryManager;
         _applicationPaths = applicationPaths;
@@ -101,38 +104,48 @@ public sealed partial class TrickplayMonitorService : IDisposable
         _timeProvider = timeProvider;
         _rateTracker = new RollingRateTracker(timeProvider);
         _elapsedTracker = new ProcessElapsedTracker(timeProvider);
+        _findActiveJob = findActiveJob;
     }
 
     /// <summary>
-    /// Gets current Trickplay generation status.
+    /// Gets the latest background observation without inspecting processes.
     /// </summary>
     /// <param name="cancellationToken">Request cancellation token.</param>
     /// <returns>Current Trickplay status.</returns>
+    public Task<TrickplayStatus> GetStatusAsync(CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        lock (_statusCacheSync)
+        {
+            return Task.FromResult(CloneStatus(_cachedStatus ?? new TrickplayStatus
+            {
+                Stage = UnavailableStage,
+                Diagnostic = "Background observation is starting."
+            }));
+        }
+    }
+
+    internal void SetUnsupportedVersion()
+        => SetCachedStatus(new TrickplayStatus
+        {
+            Stage = UnavailableStage,
+            Diagnostic = "This plugin supports Jellyfin 12.x only."
+        });
+
     [SuppressMessage(
         "Design",
         "CA1031",
         Justification = "The monitoring endpoint must contain unexpected procfs races and report an unavailable state instead of failing the request.")]
-    public async Task<TrickplayStatus> GetStatusAsync(CancellationToken cancellationToken)
+    internal async Task<TrickplayStatus> ObserveAsync(CancellationToken cancellationToken)
     {
-        var cached = GetCachedStatus();
-        if (cached is not null)
-        {
-            return cached;
-        }
-
         await _statusGate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
-            cached = GetCachedStatus();
-            if (cached is not null)
-            {
-                return cached;
-            }
-
             TrickplayStatus status;
             try
             {
                 status = await BuildStatusAsync().ConfigureAwait(false);
+                cancellationToken.ThrowIfCancellationRequested();
                 _hasLoggedInspectionFailure = false;
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
@@ -230,7 +243,7 @@ public sealed partial class TrickplayMonitorService : IDisposable
 
     private async Task<TrickplayStatus> BuildStatusAsync()
     {
-        if (!OperatingSystem.IsLinux())
+        if (_findActiveJob is null && !OperatingSystem.IsLinux())
         {
             return new TrickplayStatus
             {
@@ -240,7 +253,16 @@ public sealed partial class TrickplayMonitorService : IDisposable
             };
         }
 
-        var job = FindActiveJob();
+        foreach (var pending in _pendingExtractions.ToArray())
+        {
+            await ReconcileAsync(pending).ConfigureAwait(false);
+            if (pending.TerminalStage is not null)
+            {
+                _pendingExtractions.Remove(pending);
+            }
+        }
+
+        var job = _findActiveJob is null ? FindActiveJob() : _findActiveJob();
         if (job is null)
         {
             _rateTracker.Cleanup(activeKey: null);
@@ -264,122 +286,138 @@ public sealed partial class TrickplayMonitorService : IDisposable
             ImageIntervalSeconds = 1D / job.FramesPerSecond
         };
 
-        int? sourceWidth = null;
+        BaseItem? item = null;
         try
         {
-            var item = _libraryManager.FindByPath(job.InputPath, false);
+            item = _libraryManager.FindByPath(job.InputPath, false);
             if (item is not null)
             {
                 status.ItemId = item.Id;
                 status.ItemName = item.Name;
                 status.ProductionYear = item.ProductionYear;
-                sourceWidth = GetSourceWidth(item);
-
                 if (!job.KeyFrameOnly)
                 {
-                    status.ExpectedFrames = TrickplayProgressCalculator.EstimateExpectedFrames(
-                        item.RunTimeTicks,
-                        job.FramesPerSecond);
+                    status.ExpectedFrames = TrickplayProgressCalculator.EstimateExpectedFrames(item.RunTimeTicks, job.FramesPerSecond);
                 }
             }
             else
             {
-                status.ItemName = Path.GetFileNameWithoutExtension(job.InputPath);
-                status.Diagnostic = "Input media was detected, but Jellyfin did not resolve it to a library item.";
+                status.ItemName = "Unresolved library item";
+                status.Diagnostic = "The detected input could not be resolved to a Jellyfin library item.";
             }
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
         {
             LogLibraryResolutionFailure(_logger, ex);
-            status.ItemName = Path.GetFileNameWithoutExtension(job.InputPath);
-            status.Diagnostic = "Input media was detected, but its Jellyfin library item could not be resolved.";
+            status.ItemName = "Unresolved library item";
+            status.Diagnostic = "The detected input could not be resolved to a Jellyfin library item.";
         }
 
+        var now = _timeProvider.GetTimestamp();
         var sameExtraction = _trackedExtraction?.Key == job.SampleKey;
-        HashSet<int> baselineWidths;
-        bool baselineKnown;
-        if (sameExtraction)
+        var sameItem = _trackedExtraction?.TerminalStage is null
+            && status.ItemId.HasValue
+            && _trackedExtraction?.Snapshot.ItemId == status.ItemId;
+
+        if (!sameExtraction)
         {
-            baselineWidths = _trackedExtraction!.BaselineWidths;
-            baselineKnown = _trackedExtraction.BaselineKnown;
-            status.TargetWidths = [.. _trackedExtraction.Snapshot.TargetWidths];
-            status.CompletedWidths = [.. _trackedExtraction.Snapshot.CompletedWidths];
-            status.CurrentWidth = _trackedExtraction.Snapshot.CurrentWidth;
-        }
-        else
-        {
+            if (_trackedExtraction is not null && !sameItem && _trackedExtraction.TerminalStage is null)
+            {
+                _trackedExtraction.MissingSince ??= now;
+                await ReconcileAsync(_trackedExtraction).ConfigureAwait(false);
+                if (_trackedExtraction.TerminalStage is null)
+                {
+                    if (_pendingExtractions.Count >= MaximumPendingObservations)
+                    {
+                        SetTerminalStage(_pendingExtractions[0], UnknownStage, now, "Observation capacity was reached before completion could be confirmed.");
+                        _pendingExtractions.RemoveAt(0);
+                    }
+
+                    _pendingExtractions.Add(_trackedExtraction);
+                }
+            }
+
             var metadata = status.ItemId.HasValue
                 ? await TryReadMetadataAsync(status.ItemId.Value).ConfigureAwait(false)
                 : null;
-            baselineKnown = metadata is not null;
-            baselineWidths = metadata?.Keys.ToHashSet() ?? [];
-            status.CompletedWidths = [.. baselineWidths.Order()];
-            status.TargetWidths = TrickplayResolutionPlanner.GetEffectiveWidths(
-                GetConfiguredWidths(),
-                sourceWidth);
-            status.CurrentWidth = TrickplayResolutionPlanner.GetCurrentWidth(
-                job.ActualWidth,
-                status.TargetWidths,
-                baselineWidths);
+            if (sameItem)
+            {
+                ApplyMetadata(_trackedExtraction!, metadata, includeCurrentWidth: true);
+                status.TargetWidths = [.. _trackedExtraction!.Snapshot.TargetWidths];
+            }
+            else
+            {
+                status.TargetWidths = TrickplayResolutionPlanner.GetEffectiveWidths(GetConfiguredWidths(), item is null ? null : GetSourceWidth(item));
+            }
+
+            status.CurrentWidth = TrickplayResolutionPlanner.GetCurrentWidth(job.ActualWidth, status.TargetWidths, metadata?.Keys.ToHashSet() ?? []);
             if (status.CurrentWidth is > 0 && !status.TargetWidths.Contains(status.CurrentWidth.Value))
             {
                 status.TargetWidths = [.. status.TargetWidths, status.CurrentWidth.Value];
             }
 
-            if (!baselineKnown && status.ItemId.HasValue)
+            if (!sameItem)
             {
-                status.Diagnostic = AppendDiagnostic(
-                    status.Diagnostic,
-                    "Existing Trickplay metadata could not be read; completion confirmation may be unavailable.");
+                _trackedExtraction = new TrackedExtraction(
+                    job.SampleKey,
+                    CloneStatus(status),
+                    metadata,
+                    now,
+                    _timeProvider.GetUtcNow() - TimeSpan.FromSeconds(_elapsedTracker.GetElapsedSeconds(job.SampleKey) ?? 0D));
             }
+
+            _trackedExtraction!.Key = job.SampleKey;
+            if (status.CurrentWidth is > 0)
+            {
+                if (_trackedExtraction.ObservedWidths.Contains(status.CurrentWidth.Value)
+                    && _trackedExtraction.Baseline is not null
+                    && metadata is not null
+                    && metadata.TryGetValue(status.CurrentWidth.Value, out var previousOutput))
+                {
+                    _trackedExtraction.Baseline[status.CurrentWidth.Value] = previousOutput;
+                }
+
+                _trackedExtraction.ObservedWidths.Add(status.CurrentWidth.Value);
+                _trackedExtraction.ConfirmedWidths.Remove(status.CurrentWidth.Value);
+                _trackedExtraction.ReplacingExisting |= _trackedExtraction.Baseline?.ContainsKey(status.CurrentWidth.Value) == true;
+            }
+
+            _trackedExtraction.LastMetadataCheck = now;
+        }
+        else
+        {
+            status.TargetWidths = [.. _trackedExtraction!.Snapshot.TargetWidths];
+            status.CurrentWidth = _trackedExtraction.Snapshot.CurrentWidth;
+            if (_timeProvider.GetElapsedTime(_trackedExtraction.LastMetadataCheck, now) >= MetadataCheckInterval && status.ItemId.HasValue)
+            {
+                ApplyMetadata(_trackedExtraction, await TryReadMetadataAsync(status.ItemId.Value).ConfigureAwait(false), includeCurrentWidth: false);
+                _trackedExtraction.LastMetadataCheck = now;
+            }
+        }
+
+        status.CompletedWidths = [.. _trackedExtraction!.StoredWidths.Order()];
+        status.ConfirmedWidths = [.. _trackedExtraction.ConfirmedWidths.Order()];
+        if (_trackedExtraction.Baseline is null && status.ItemId.HasValue)
+        {
+            status.Diagnostic = AppendDiagnostic(status.Diagnostic, "Initial metadata could not be read; completion confirmation may be unavailable.");
         }
 
         if (job.KeyFrameOnly)
         {
-            status.Diagnostic = AppendDiagnostic(
-                status.Diagnostic,
-                "Keyframe-only extraction is active; expected frames, progress, and ETA are unavailable.");
+            status.Diagnostic = AppendDiagnostic(status.Diagnostic, "Keyframe-only extraction is active; expected frames, progress, and ETA are unavailable.");
         }
 
         status.GeneratedFrames = CountGeneratedFrames(job);
         status.ElapsedSeconds = _elapsedTracker.GetElapsedSeconds(job.SampleKey);
         status.ImagesPerSecond = _rateTracker.AddSample(job.SampleKey, status.GeneratedFrames);
-        status.ProgressPercent = TrickplayProgressCalculator.CalculateProgress(
-            status.GeneratedFrames,
-            status.ExpectedFrames);
-        status.EtaSeconds = TrickplayProgressCalculator.CalculateEta(
-            status.GeneratedFrames,
-            status.ExpectedFrames,
-            status.ImagesPerSecond);
+        status.ProgressPercent = TrickplayProgressCalculator.CalculateProgress(status.GeneratedFrames, status.ExpectedFrames);
+        status.EtaSeconds = TrickplayProgressCalculator.CalculateEta(status.GeneratedFrames, status.ExpectedFrames, status.ImagesPerSecond);
 
-        if (sameExtraction)
+        _trackedExtraction.Snapshot = CloneStatus(status);
+        _trackedExtraction.MissingSince = null;
+        if (!sameExtraction)
         {
-            _trackedExtraction!.Snapshot = CloneStatus(status);
-            _trackedExtraction.MissingSince = null;
-            _trackedExtraction.TerminalSince = null;
-            _trackedExtraction.TerminalStage = null;
-        }
-        else
-        {
-            var now = _timeProvider.GetTimestamp();
-            var sameItem = _trackedExtraction?.TerminalStage is null
-                && _trackedExtraction?.Snapshot.ItemId.HasValue == true
-                && _trackedExtraction.Snapshot.ItemId == status.ItemId;
-            if (_trackedExtraction is not null && !sameItem)
-            {
-                SetTerminalStage(_trackedExtraction, UnknownStage, now);
-            }
-
-            var startedAtUtc = sameItem
-                ? _trackedExtraction!.StartedAtUtc
-                : _timeProvider.GetUtcNow() - TimeSpan.FromSeconds(status.ElapsedSeconds ?? 0D);
-            _trackedExtraction = new TrackedExtraction(
-                job.SampleKey,
-                CloneStatus(status),
-                baselineWidths,
-                baselineKnown,
-                now,
-                startedAtUtc);
+            _historyService.Checkpoint(CreateHistoryEntry(_trackedExtraction, "Unknown", "Generation was still being observed at the last checkpoint."));
         }
 
         return status;
@@ -392,60 +430,94 @@ public sealed partial class TrickplayMonitorService : IDisposable
             return CreateIdleStatus();
         }
 
-        var now = _timeProvider.GetTimestamp();
+        await ReconcileAsync(_trackedExtraction).ConfigureAwait(false);
         if (_trackedExtraction.TerminalStage is not null)
         {
-            if (_timeProvider.GetElapsedTime(_trackedExtraction.TerminalSince!.Value, now) < CompletedDisplayDuration)
+            if (_timeProvider.GetElapsedTime(_trackedExtraction.TerminalSince!.Value) >= CompletedDisplayDuration)
             {
-                return CreatePostExtractionStatus(_trackedExtraction, _trackedExtraction.TerminalStage);
+                _trackedExtraction = null;
+                return CreateIdleStatus();
             }
 
-            _trackedExtraction = null;
-            return CreateIdleStatus();
-        }
-
-        _trackedExtraction.MissingSince ??= now;
-        if (!_trackedExtraction.Snapshot.ItemId.HasValue
-            || _trackedExtraction.Snapshot.CurrentWidth is not > 0)
-        {
-            SetTerminalStage(_trackedExtraction, UnknownStage, now);
-            return CreatePostExtractionStatus(_trackedExtraction, UnknownStage);
-        }
-
-        if (_timeProvider.GetElapsedTime(_trackedExtraction.LastMetadataCheck, now) >= MetadataCheckInterval)
-        {
-            _trackedExtraction.LastMetadataCheck = now;
-            var metadata = await TryReadMetadataAsync(_trackedExtraction.Snapshot.ItemId.Value).ConfigureAwait(false);
-            if (metadata is not null)
-            {
-                var completedWidths = metadata.Keys.Order().ToArray();
-                _trackedExtraction.Snapshot.CompletedWidths = completedWidths;
-                var currentWidth = _trackedExtraction.Snapshot.CurrentWidth.Value;
-                var thumbnailCount = metadata.GetValueOrDefault(currentWidth);
-                if (_trackedExtraction.BaselineKnown
-                    && TrickplayResolutionPlanner.IsNewCompletion(
-                        currentWidth,
-                        _trackedExtraction.BaselineWidths,
-                        metadata,
-                        _trackedExtraction.Snapshot.TargetWidths))
-                {
-                    _trackedExtraction.Snapshot.GeneratedFrames = thumbnailCount;
-                    _trackedExtraction.Snapshot.ExpectedFrames = thumbnailCount;
-                    _trackedExtraction.Snapshot.ProgressPercent = 100D;
-                    SetTerminalStage(_trackedExtraction, CompletedStage, now);
-                    InvalidateSummary();
-                    return CreatePostExtractionStatus(_trackedExtraction, CompletedStage);
-                }
-            }
-        }
-
-        if (_timeProvider.GetElapsedTime(_trackedExtraction.MissingSince.Value, now) >= ReconciliationTimeout)
-        {
-            SetTerminalStage(_trackedExtraction, UnknownStage, now);
-            return CreatePostExtractionStatus(_trackedExtraction, UnknownStage);
+            return CreatePostExtractionStatus(_trackedExtraction, _trackedExtraction.TerminalStage);
         }
 
         return CreatePostExtractionStatus(_trackedExtraction, FinalizingStage);
+    }
+
+    private async Task ReconcileAsync(TrackedExtraction tracked)
+    {
+        if (tracked.TerminalStage is not null)
+        {
+            return;
+        }
+
+        var now = _timeProvider.GetTimestamp();
+        tracked.MissingSince ??= now;
+        if (!tracked.Snapshot.ItemId.HasValue || tracked.Snapshot.CurrentWidth is not > 0)
+        {
+            SetTerminalStage(tracked, UnknownStage, now, "The source item or extraction width could not be resolved.");
+            return;
+        }
+
+        if (_timeProvider.GetElapsedTime(tracked.LastMetadataCheck, now) >= MetadataCheckInterval)
+        {
+            tracked.LastMetadataCheck = now;
+            var metadata = await TryReadMetadataAsync(tracked.Snapshot.ItemId.Value).ConfigureAwait(false);
+            ApplyMetadata(tracked, metadata, includeCurrentWidth: true);
+            // Require a fresh metadata read, evidence for every observed extraction, and a
+            // quiet interval between resolutions. Existing unchanged data cannot prove replacement.
+            if (metadata is not null
+                && tracked.Baseline is not null
+                && tracked.Snapshot.TargetWidths.Count > 0
+                && tracked.Snapshot.TargetWidths.All(metadata.ContainsKey)
+                && tracked.ObservedWidths.Count > 0
+                && tracked.ObservedWidths.All(tracked.ConfirmedWidths.Contains)
+                && (!tracked.ReplacingExisting || tracked.Snapshot.TargetWidths.All(tracked.ConfirmedWidths.Contains))
+                && _timeProvider.GetElapsedTime(tracked.MissingSince.Value, now) >= CompletionSettleDuration)
+            {
+                var thumbnailCount = metadata[tracked.Snapshot.CurrentWidth.Value].ThumbnailCount;
+                tracked.Snapshot.GeneratedFrames = thumbnailCount;
+                tracked.Snapshot.ExpectedFrames = thumbnailCount;
+                tracked.Snapshot.ProgressPercent = 100D;
+                SetTerminalStage(tracked, CompletedStage, now);
+                InvalidateSummary();
+                return;
+            }
+        }
+
+        if (_timeProvider.GetElapsedTime(tracked.MissingSince.Value, now) >= ReconciliationTimeout)
+        {
+            SetTerminalStage(tracked, UnknownStage, now, "Newly saved output could not be confirmed for every required width before the observation timeout. The process exit reason is unavailable.");
+        }
+    }
+
+    private static void ApplyMetadata(TrackedExtraction tracked, Dictionary<int, MetadataEvidence>? metadata, bool includeCurrentWidth)
+    {
+        if (metadata is null)
+        {
+            return;
+        }
+
+        tracked.StoredWidths = metadata.Keys.ToHashSet();
+        foreach (var width in tracked.ObservedWidths)
+        {
+            if ((!includeCurrentWidth && width == tracked.Snapshot.CurrentWidth)
+                || tracked.Baseline is null
+                || !metadata.TryGetValue(width, out var current))
+            {
+                continue;
+            }
+
+            if (!tracked.Baseline.TryGetValue(width, out var previous)
+                || (previous.TileStamp is not null && current.TileStamp is not null and not "missing" && previous != current))
+            {
+                tracked.ConfirmedWidths.Add(width);
+            }
+        }
+
+        tracked.Snapshot.CompletedWidths = [.. tracked.StoredWidths.Order()];
+        tracked.Snapshot.ConfirmedWidths = [.. tracked.ConfirmedWidths.Order()];
     }
 
     private async Task<TrickplayLibrarySummary> BuildLibrarySummaryAsync()
@@ -507,15 +579,43 @@ public sealed partial class TrickplayMonitorService : IDisposable
         "Design",
         "CA1031",
         Justification = "Metadata reconciliation is best-effort and must not make the live monitoring endpoint fail.")]
-    private async Task<Dictionary<int, int>?> TryReadMetadataAsync(Guid itemId)
+    private async Task<Dictionary<int, MetadataEvidence>?> TryReadMetadataAsync(Guid itemId)
     {
         try
         {
             var resolutions = await _trickplayManager.GetTrickplayResolutions(itemId).ConfigureAwait(false);
+            var item = _libraryManager.GetItemById(itemId);
+            var result = new Dictionary<int, MetadataEvidence>();
+            foreach (var pair in resolutions.Where(pair => pair.Value.ThumbnailCount > 0))
+            {
+                var info = pair.Value;
+                string? stamp = null;
+                if (item is not null)
+                {
+                    try
+                    {
+                        var saveWithMedia = _libraryManager.GetLibraryOptions(item).SaveTrickplayWithMedia;
+                        var tilePath = await _trickplayManager.GetTrickplayTilePathAsync(item, pair.Key, 0, saveWithMedia).ConfigureAwait(false);
+                        // A missing file is observable evidence; an unreadable file is not.
+                        _ = File.GetAttributes(tilePath);
+                        var tile = new FileInfo(tilePath);
+                        stamp = string.Create(CultureInfo.InvariantCulture, $"{tile.LastWriteTimeUtc.Ticks}:{tile.Length}");
+                    }
+                    catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
+                    {
+                        stamp = "missing";
+                    }
+                    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
+                    {
+                        LogMetadataReadFailure(_logger, ex);
+                    }
+                }
+
+                result[pair.Key] = new MetadataEvidence(info.ThumbnailCount, info.Interval, info.TileWidth, info.TileHeight, info.Height, info.Bandwidth, stamp);
+            }
+
             _hasLoggedMetadataFailure = false;
-            return resolutions
-                .Where(pair => pair.Value.ThumbnailCount > 0)
-                .ToDictionary(pair => pair.Key, pair => pair.Value.ThumbnailCount);
+            return result;
         }
         catch (Exception ex)
         {
@@ -529,23 +629,11 @@ public sealed partial class TrickplayMonitorService : IDisposable
         }
     }
 
-    private TrickplayStatus? GetCachedStatus()
-    {
-        lock (_statusCacheSync)
-        {
-            return _cachedStatus is not null
-                   && _timeProvider.GetElapsedTime(_cachedStatusTimestamp) < StatusCacheDuration
-                ? _cachedStatus
-                : null;
-        }
-    }
-
     private void SetCachedStatus(TrickplayStatus status)
     {
         lock (_statusCacheSync)
         {
-            _cachedStatus = status;
-            _cachedStatusTimestamp = _timeProvider.GetTimestamp();
+            _cachedStatus = CloneStatus(status);
         }
     }
 
@@ -710,11 +798,11 @@ public sealed partial class TrickplayMonitorService : IDisposable
         status.ImagesPerSecond = null;
         status.EtaSeconds = stage == CompletedStage ? 0D : null;
 
-        if (stage == UnknownStage)
+        if (stage == FinalizingStage)
         {
             status.Diagnostic = AppendDiagnostic(
                 status.Diagnostic,
-                "Jellyfin completion metadata did not appear, so completion could not be confirmed.");
+                "Waiting for newly saved Trickplay output to be confirmed for all required widths.");
         }
 
         return status;
@@ -732,6 +820,7 @@ public sealed partial class TrickplayMonitorService : IDisposable
             CurrentWidth = source.CurrentWidth,
             TargetWidths = [.. source.TargetWidths],
             CompletedWidths = [.. source.CompletedWidths],
+            ConfirmedWidths = [.. source.ConfirmedWidths],
             GeneratedFrames = source.GeneratedFrames,
             ExpectedFrames = source.ExpectedFrames,
             ProgressPercent = source.ProgressPercent,
@@ -745,7 +834,7 @@ public sealed partial class TrickplayMonitorService : IDisposable
     private static string AppendDiagnostic(string? existing, string message)
         => string.IsNullOrWhiteSpace(existing) ? message : existing + " " + message;
 
-    private void SetTerminalStage(TrackedExtraction tracked, string stage, long timestamp)
+    private void SetTerminalStage(TrackedExtraction tracked, string stage, long timestamp, string? diagnostic = null)
     {
         if (tracked.TerminalStage is not null)
         {
@@ -754,23 +843,27 @@ public sealed partial class TrickplayMonitorService : IDisposable
 
         tracked.TerminalStage = stage;
         tracked.TerminalSince = timestamp;
+        tracked.Snapshot.Diagnostic = AppendDiagnostic(tracked.Snapshot.Diagnostic, diagnostic ?? "Newly saved Trickplay output was confirmed for this item.");
         LogGenerationOutcome(_logger, tracked.Snapshot.ItemId, stage);
+        _historyService.Record(CreateHistoryEntry(tracked, stage, tracked.Snapshot.Diagnostic));
+    }
+
+    private TrickplayHistoryEntry CreateHistoryEntry(TrackedExtraction tracked, string result, string? diagnostic)
+    {
         var finishedAtUtc = _timeProvider.GetUtcNow();
-        _historyService.Record(
-            new TrickplayHistoryEntry
-            {
-                ItemId = tracked.Snapshot.ItemId,
-                ItemName = tracked.Snapshot.ItemName ?? "Unknown item",
-                ProductionYear = tracked.Snapshot.ProductionYear,
-                StartedAtUtc = tracked.StartedAtUtc,
-                FinishedAtUtc = finishedAtUtc,
-                DurationSeconds = Math.Max(0D, (finishedAtUtc - tracked.StartedAtUtc).TotalSeconds),
-                Result = stage,
-                Widths = [.. tracked.Snapshot.CompletedWidths],
-                Diagnostic = stage == UnknownStage
-                    ? "Jellyfin completion metadata could not be confirmed."
-                    : null
-            });
+        return new TrickplayHistoryEntry
+        {
+            ObservationId = tracked.ObservationId,
+            ItemId = tracked.Snapshot.ItemId,
+            ItemName = tracked.Snapshot.ItemName ?? "Unknown item",
+            ProductionYear = tracked.Snapshot.ProductionYear,
+            StartedAtUtc = tracked.StartedAtUtc,
+            FinishedAtUtc = finishedAtUtc,
+            DurationSeconds = Math.Max(0D, (finishedAtUtc - tracked.StartedAtUtc).TotalSeconds),
+            Result = result,
+            Widths = [.. tracked.ObservedWidths.Order()],
+            Diagnostic = diagnostic
+        };
     }
 
     /// <inheritdoc />
@@ -795,31 +888,40 @@ public sealed partial class TrickplayMonitorService : IDisposable
     [LoggerMessage(EventId = 5, Level = LogLevel.Information, Message = "Observed Trickplay outcome {Stage} for item {ItemId}.")]
     private static partial void LogGenerationOutcome(ILogger logger, Guid? itemId, string stage);
 
+    private sealed record MetadataEvidence(int ThumbnailCount, int Interval, int TileWidth, int TileHeight, int Height, int Bandwidth, string? TileStamp);
+
     private sealed class TrackedExtraction
     {
         public TrackedExtraction(
             ProcessSampleKey key,
             TrickplayStatus snapshot,
-            HashSet<int> baselineWidths,
-            bool baselineKnown,
+            Dictionary<int, MetadataEvidence>? baseline,
             long lastMetadataCheck,
             DateTimeOffset startedAtUtc)
         {
             Key = key;
             Snapshot = snapshot;
-            BaselineWidths = baselineWidths;
-            BaselineKnown = baselineKnown;
+            Baseline = baseline;
+            StoredWidths = baseline?.Keys.ToHashSet() ?? [];
             LastMetadataCheck = lastMetadataCheck;
             StartedAtUtc = startedAtUtc;
         }
 
-        public ProcessSampleKey Key { get; }
+        public Guid ObservationId { get; } = Guid.NewGuid();
+
+        public ProcessSampleKey Key { get; set; }
 
         public TrickplayStatus Snapshot { get; set; }
 
-        public HashSet<int> BaselineWidths { get; }
+        public Dictionary<int, MetadataEvidence>? Baseline { get; }
 
-        public bool BaselineKnown { get; }
+        public HashSet<int> StoredWidths { get; set; }
+
+        public HashSet<int> ObservedWidths { get; } = [];
+
+        public HashSet<int> ConfirmedWidths { get; } = [];
+
+        public bool ReplacingExisting { get; set; }
 
         public long LastMetadataCheck { get; set; }
 
@@ -831,4 +933,6 @@ public sealed partial class TrickplayMonitorService : IDisposable
 
         public long? TerminalSince { get; set; }
     }
+
+
 }

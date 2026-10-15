@@ -10,3 +10,4 @@ TestResults/
 .dotnet-cli/
 .nuget-packages/
 .codex-nuget.config
+.tools/

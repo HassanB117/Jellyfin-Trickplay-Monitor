@@ -12,7 +12,7 @@ namespace Jellyfin.Plugin.TrickplayMonitor.Services;
 /// </summary>
 public sealed partial class TrickplayIntegrityService
 {
-    private const int MaximumTilesPerResolution = 10000;
+    private const int MaximumTilesPerItem = 10000;
     private readonly ILibraryManager _libraryManager;
     private readonly ILogger<TrickplayIntegrityService> _logger;
     private readonly ITrickplayManager _trickplayManager;
@@ -69,18 +69,25 @@ public sealed partial class TrickplayIntegrityService
 
             var saveWithMedia = _libraryManager.GetLibraryOptions(item).SaveTrickplayWithMedia;
             var results = new List<TrickplayIntegrityResolution>(metadata.Count);
+            var remainingTiles = MaximumTilesPerItem;
             foreach (var pair in metadata.OrderBy(pair => pair.Key))
             {
+                cancellationToken.ThrowIfCancellationRequested();
                 var info = pair.Value;
                 var expectedTiles = GetExpectedTileCount(
                     info.ThumbnailCount,
                     info.TileWidth,
                     info.TileHeight);
                 var existingTiles = 0;
-                var diagnostic = expectedTiles > MaximumTilesPerResolution
-                    ? "Metadata implies too many tiles to check safely."
-                    : null;
-                if (expectedTiles is > 0 and <= MaximumTilesPerResolution)
+                var missingTiles = 0;
+                var emptyTiles = 0;
+                var checkedTiles = Math.Min(expectedTiles, remainingTiles);
+                remainingTiles -= checkedTiles;
+                var complete = expectedTiles > 0 && checkedTiles == expectedTiles;
+                var diagnostic = expectedTiles <= 0
+                    ? "Metadata does not describe a valid tile layout; the check is incomplete."
+                    : (!complete ? "The per-item tile-check limit was reached; unchecked files have an unknown state." : null);
+                if (checkedTiles > 0)
                 {
                     var directory = _trickplayManager.GetTrickplayDirectory(
                         item,
@@ -88,16 +95,28 @@ public sealed partial class TrickplayIntegrityService
                         info.TileHeight,
                         pair.Key,
                         saveWithMedia);
-                    for (var index = 0; index < expectedTiles; index++)
+                    for (var index = 0; index < checkedTiles; index++)
                     {
                         cancellationToken.ThrowIfCancellationRequested();
                         var tile = new FileInfo(
                             Path.Combine(
                                 directory,
                                 index.ToString(CultureInfo.InvariantCulture) + ".jpg"));
-                        if (tile.Exists && tile.Length > 0)
+                        try
                         {
-                            existingTiles++;
+                            _ = File.GetAttributes(tile.FullName);
+                            if (tile.Length == 0)
+                            {
+                                emptyTiles++;
+                            }
+                            else
+                            {
+                                existingTiles++;
+                            }
+                        }
+                        catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
+                        {
+                            missingTiles++;
                         }
                     }
                 }
@@ -109,8 +128,11 @@ public sealed partial class TrickplayIntegrityService
                         ThumbnailCount = info.ThumbnailCount,
                         ExpectedTiles = expectedTiles,
                         ExistingTiles = existingTiles,
-                        Healthy = expectedTiles is > 0 and <= MaximumTilesPerResolution
-                            && existingTiles == expectedTiles,
+                        CheckedTiles = checkedTiles,
+                        MissingTiles = missingTiles,
+                        EmptyTiles = emptyTiles,
+                        CheckComplete = complete,
+                        Healthy = complete && existingTiles == expectedTiles,
                         Diagnostic = diagnostic
                     });
             }
@@ -120,7 +142,9 @@ public sealed partial class TrickplayIntegrityService
                 Available = true,
                 ItemId = itemId,
                 ItemName = item.Name,
-                Status = results.All(result => result.Healthy) ? "Healthy" : "Issues",
+                Status = results.Any(result => result.MissingTiles > 0 || result.EmptyTiles > 0)
+                    ? "Issues"
+                    : (results.All(result => result.Healthy) ? "FilesPresent" : "Incomplete"),
                 Resolutions = results
             };
         }

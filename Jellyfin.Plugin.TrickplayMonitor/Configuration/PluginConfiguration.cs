@@ -14,4 +14,10 @@ public sealed class PluginConfiguration : BasePluginConfiguration
     /// </summary>
     [SuppressMessage("Performance", "CA1819", Justification = "Jellyfin plugin configuration serialization requires a concrete collection.")]
     public TrickplayHistoryEntry[] History { get; set; } = [];
+
+    /// <summary>
+    /// Gets or sets bounded checkpoints for observations interrupted by a server restart.
+    /// </summary>
+    [SuppressMessage("Performance", "CA1819", Justification = "Jellyfin plugin configuration serialization requires a concrete collection.")]
+    public TrickplayHistoryEntry[] InFlight { get; set; } = [];
 }

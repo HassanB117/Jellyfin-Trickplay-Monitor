@@ -51,18 +51,5 @@ internal static class TrickplayResolutionPlanner
         return targetWidths.Count == 1 ? targetWidths[0] : null;
     }
 
-    /// <summary>
-    /// Determines whether metadata proves that the observed extraction completed.
-    /// </summary>
-    public static bool IsNewCompletion(
-        int currentWidth,
-        IReadOnlySet<int> baselineWidths,
-        IReadOnlyDictionary<int, int> metadata,
-        IReadOnlyList<int> targetWidths)
-        => !baselineWidths.Contains(currentWidth)
-            && metadata.GetValueOrDefault(currentWidth) > 0
-            && targetWidths.Count > 0
-            && targetWidths.All(metadata.ContainsKey);
-
     private static int MakeEven(int width) => 2 * (width / 2);
 }

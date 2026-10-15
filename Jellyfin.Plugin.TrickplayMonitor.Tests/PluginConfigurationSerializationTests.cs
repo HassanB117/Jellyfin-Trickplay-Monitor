@@ -42,5 +42,33 @@ public sealed class PluginConfigurationSerializationTests
         Assert.Equal("Movie", entry.ItemName);
         Assert.Equal("Completed", entry.Result);
         Assert.Equal([320, 640], entry.Widths);
+        Assert.Equal(expected.History[0].StartedAtUtc, entry.StartedAtUtc);
+        Assert.Equal(expected.History[0].FinishedAtUtc, entry.FinishedAtUtc);
+    }
+
+    [Fact]
+    public void LegacyHistoryLoadsWithoutNewFieldsOrSerializedTimestamps()
+    {
+        const string xml = """
+            <PluginConfiguration>
+              <History>
+                <TrickplayHistoryEntry>
+                  <ItemName>Legacy movie</ItemName>
+                  <StartedAtUtc />
+                  <FinishedAtUtc />
+                  <Result>Completed</Result>
+                  <Widths><int>320</int></Widths>
+                </TrickplayHistoryEntry>
+              </History>
+            </PluginConfiguration>
+            """;
+        var serializer = new XmlSerializer(typeof(PluginConfiguration));
+        using var text = new StringReader(xml);
+        using var reader = XmlReader.Create(text, new XmlReaderSettings { DtdProcessing = DtdProcessing.Prohibit, XmlResolver = null });
+
+        var configuration = Assert.IsType<PluginConfiguration>(serializer.Deserialize(reader));
+
+        Assert.Equal("Legacy movie", Assert.Single(configuration.History).ItemName);
+        Assert.Empty(configuration.InFlight);
     }
 }

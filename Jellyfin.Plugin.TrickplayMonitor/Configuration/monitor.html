@@ -163,6 +163,25 @@
             margin-top: 1em;
         }
 
+        #TrickplayMonitorPage .tm-history-row {
+            padding: 1em;
+            border-radius: 8px;
+            background: rgba(0, 0, 0, .13);
+            overflow-wrap: anywhere;
+        }
+
+        #TrickplayMonitorPage .tm-history-row a {
+            color: inherit;
+        }
+
+        #TrickplayMonitorPage .tm-check {
+            margin-top: .8em;
+        }
+
+        #TrickplayMonitorPage [hidden] {
+            display: none !important;
+        }
+
         @media (max-width: 700px) {
             #TrickplayMonitorPage .tm-grid {
                 grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -187,8 +206,8 @@
             </div>
 
             <p>
-                Live extraction progress plus confirmation that Jellyfin finished building and
-                saving Trickplay data.
+                Live extraction estimates and confirmation of newly saved Trickplay output.
+                Observation continues while this dashboard is closed.
             </p>
 
             <div class="tm-card">
@@ -201,6 +220,7 @@
                 </div>
 
                 <div id="tmActiveArea" style="display:none;">
+                    <div class="tm-summary-note" id="tmProgressLabel">Extraction estimate for the current resolution</div>
                     <div class="tm-progress-row">
                         <div class="tm-progress">
                             <div class="tm-progress-fill" id="tmProgressFill"></div>
@@ -214,7 +234,7 @@
                             <div class="tm-value" id="tmResolution">--</div>
                         </div>
                         <div class="tm-stat">
-                            <div class="tm-label">Frames (estimated total)</div>
+                            <div class="tm-label" id="tmFrameLabel">Frames (estimated total)</div>
                             <div class="tm-value" id="tmFrames">--</div>
                         </div>
                         <div class="tm-stat">
@@ -230,11 +250,11 @@
                             <div class="tm-value" id="tmElapsed">--</div>
                         </div>
                         <div class="tm-stat">
-                            <div class="tm-label">ETA</div>
+                            <div class="tm-label">Extraction ETA</div>
                             <div class="tm-value" id="tmEta">--</div>
                         </div>
                         <div class="tm-stat">
-                            <div class="tm-label">Finishes around</div>
+                            <div class="tm-label">Extraction finishes around</div>
                             <div class="tm-value" id="tmFinish">--</div>
                         </div>
                     </div>
@@ -275,19 +295,17 @@
             <div class="tm-card">
                 <div class="tm-top">
                     <div class="tm-title">Recent outcomes</div>
-                    <div class="tm-actions">
-                        <button is="emby-button" type="button" class="raised button-submit emby-button"
-                                id="tmIntegrityButton" disabled>
-                            Check last item
-                        </button>
-                    </div>
+                    <button is="emby-button" type="button" class="raised emby-button" id="tmHistoryToggle" hidden>
+                        Show all outcomes
+                    </button>
                 </div>
+
                 <div class="tm-diagnostic" id="tmIntegrityResult"></div>
                 <div class="tm-history" id="tmHistory">
                     <div class="tm-summary-note">No observed outcomes yet.</div>
                 </div>
                 <div class="tm-summary-note">
-                    Keeps the latest 25 observed outcomes. Integrity checks run only when requested.
+                    Keeps the latest 25 observed outcomes. Tile checks verify file presence and size; they do not decode images.
                 </div>
             </div>
         </div>
@@ -298,12 +316,15 @@
             const page = document.querySelector('#TrickplayMonitorPage');
             let timer = null;
             let summaryTimer = null;
+            let historyTimer = null;
+            let pageVisible = false;
+            let historyExpanded = false;
+            let savedHistory = [];
             let requestInFlight = false;
             let summaryRequestInFlight = false;
             let historyRequestInFlight = false;
             let integrityRequestInFlight = false;
             let currentItemId = null;
-            let canCheckIntegrity = false;
             let lastStage = null;
 
             function get(data, camel, pascal) {
@@ -352,6 +373,7 @@
             function renderResolutions(data, stage, progressText) {
                 const targets = getArray(data, 'targetWidths', 'TargetWidths');
                 const completed = new Set(getArray(data, 'completedWidths', 'CompletedWidths'));
+                const confirmed = new Set(getArray(data, 'confirmedWidths', 'ConfirmedWidths'));
                 const current = Number(get(data, 'currentWidth', 'CurrentWidth'));
                 const list = page.querySelector('#tmResolutions');
                 const singleStat = page.querySelector('#tmResolutionStat');
@@ -373,14 +395,16 @@
                     row.className = 'tm-resolution';
                     label.textContent = width + ' px';
 
-                    if (completed.has(width)) {
-                        value.textContent = 'Complete';
-                    } else if (width === current && stage === 'Extracting') {
+                    if (width === current && stage === 'Extracting') {
                         value.textContent = 'Extracting' + (progressText === '--%' ? '' : ' — ' + progressText);
+                    } else if (confirmed.has(width)) {
+                        value.textContent = 'New output confirmed';
                     } else if (width === current && stage === 'Finalizing') {
-                        value.textContent = 'Finalizing';
+                        value.textContent = 'Waiting for saved output';
+                    } else if (completed.has(width)) {
+                        value.textContent = 'Stored metadata';
                     } else {
-                        value.textContent = 'Waiting';
+                        value.textContent = 'Not yet confirmed';
                     }
 
                     row.append(label, value);
@@ -394,13 +418,12 @@
                 const stage = get(data, 'stage', 'Stage') || 'Idle';
                 const previousStage = lastStage;
                 lastStage = stage;
-                currentItemId = get(data, 'itemId', 'ItemId') || currentItemId;
-                canCheckIntegrity = Boolean(currentItemId)
-                    && stage !== 'Extracting'
-                    && stage !== 'Finalizing';
-                page.querySelector('#tmIntegrityButton').disabled = !canCheckIntegrity || integrityRequestInFlight;
+                currentItemId = get(data, 'itemId', 'ItemId');
+                updateCheckButtons();
+
                 if ((stage === 'Completed' || stage === 'Unknown') && previousStage !== stage) {
                     refreshHistory();
+                    refreshSummary();
                 }
                 const activeArea = page.querySelector('#tmActiveArea');
                 const idleArea = page.querySelector('#tmIdleArea');
@@ -433,8 +456,10 @@
                 activeArea.style.display = '';
                 idleArea.style.display = 'none';
                 dot.classList.toggle('active', stage === 'Extracting' || stage === 'Finalizing');
-                setText('#tmState', stage);
+                setText('#tmState', stage === 'Finalizing' ? 'Awaiting confirmation' : stage);
                 setText('#tmTitle', itemTitle(data));
+                setText('#tmProgressLabel', stage === 'Completed' ? 'All required resolutions saved' : 'Extraction estimate for the current resolution');
+                setText('#tmFrameLabel', stage === 'Completed' ? 'Saved thumbnails (last resolution)' : 'Frames (estimated total)');
 
                 const progress = get(data, 'progressPercent', 'ProgressPercent');
                 const progressNumber = Number(progress);
@@ -446,13 +471,13 @@
                     : 0;
 
                 page.querySelector('#tmProgressFill').style.width = safeProgress + '%';
-                const progressText = hasProgress ? '~' + progressNumber.toFixed(2) + '%' : '--%';
+                const progressText = stage === 'Completed' ? 'Saved' : (hasProgress ? '~' + progressNumber.toFixed(2) + '%' : '--%');
                 setText('#tmPercent', progressText);
                 renderResolutions(data, stage, progressText);
 
                 const generated = get(data, 'generatedFrames', 'GeneratedFrames');
                 const expected = get(data, 'expectedFrames', 'ExpectedFrames');
-                setText('#tmFrames', expected ? Number(generated).toLocaleString() + ' / ~' + Number(expected).toLocaleString() : Number(generated).toLocaleString() + ' / ?');
+                setText('#tmFrames', stage === 'Completed' ? Number(generated).toLocaleString() : (expected ? Number(generated).toLocaleString() + ' / ~' + Number(expected).toLocaleString() : Number(generated).toLocaleString() + ' / ?'));
 
                 const interval = get(data, 'imageIntervalSeconds', 'ImageIntervalSeconds');
                 setText('#tmInterval', interval ? '1 image / ' + Number(interval).toFixed(Number(interval) % 1 ? 2 : 0) + 's' : '--');
@@ -481,12 +506,12 @@
                     setText('#tmSpeed', '--');
                     setText('#tmEta', '--');
                     setText('#tmFinish', '--');
-                    setText('#tmDiagnostic', diag || 'Building tiles and saving metadata…');
+                    setText('#tmDiagnostic', diag || 'Waiting for newly saved Trickplay output to be confirmed…');
                 } else if (stage === 'Completed') {
                     setText('#tmSpeed', '--');
                     setText('#tmEta', 'Complete');
                     setText('#tmFinish', '--');
-                    setText('#tmDiagnostic', diag || 'Trickplay data was saved successfully.');
+                    setText('#tmDiagnostic', diag || 'Newly saved output was confirmed for all required resolutions.');
                 } else if (stage === 'Unknown') {
                     setText('#tmSpeed', '--');
                     setText('#tmEta', 'Unknown');
@@ -524,11 +549,29 @@
                 setText('#tmSummaryNote', details.filter(Boolean).join(' '));
             }
 
+            function timestamp(value) {
+                if (!value) return 'Unknown time';
+                const date = new Date(value);
+                return Number.isNaN(date.getTime()) || date.getUTCFullYear() < 1970 ? 'Unknown time' : date.toLocaleString();
+            }
+
+            function updateCheckButtons() {
+                page.querySelectorAll('.tm-check').forEach(function (button) {
+                    const beingObserved = button.dataset.itemId === currentItemId
+                        && (lastStage === 'Extracting' || lastStage === 'Finalizing');
+                    button.disabled = integrityRequestInFlight || beingObserved;
+                    button.title = beingObserved ? 'Wait until this item is no longer being observed.' : 'Check expected tile files';
+                });
+            }
+
             function renderHistory(data) {
+                savedHistory = Array.isArray(data) ? data.slice(0, 25) : [];
                 const list = page.querySelector('#tmHistory');
-                const entries = Array.isArray(data) ? data.slice(0, 5) : [];
+                const toggle = page.querySelector('#tmHistoryToggle');
+                toggle.hidden = savedHistory.length <= 5;
+                toggle.textContent = historyExpanded ? 'Show recent five' : 'Show all ' + savedHistory.length + ' outcomes';
                 list.replaceChildren();
-                if (!entries.length) {
+                if (!savedHistory.length) {
                     const empty = document.createElement('div');
                     empty.className = 'tm-summary-note';
                     empty.textContent = 'No observed outcomes yet.';
@@ -536,35 +579,59 @@
                     return;
                 }
 
-                if (!currentItemId) {
-                    currentItemId = get(entries[0], 'itemId', 'ItemId');
-                    canCheckIntegrity = Boolean(currentItemId)
-                        && lastStage !== 'Extracting'
-                        && lastStage !== 'Finalizing';
-                    page.querySelector('#tmIntegrityButton').disabled = !canCheckIntegrity;
-                }
-
-                entries.forEach(function (entry) {
+                savedHistory.slice(0, historyExpanded ? 25 : 5).forEach(function (entry) {
                     const row = document.createElement('div');
-                    const label = document.createElement('span');
+                    row.className = 'tm-history-row';
+                    const heading = document.createElement('div');
+                    heading.className = 'tm-top';
+                    const itemId = get(entry, 'itemId', 'ItemId');
+                    const name = itemTitle(entry);
+                    const label = document.createElement(itemId ? 'a' : 'span');
+                    label.textContent = name;
+                    if (itemId) {
+                        label.href = '#/details?id=' + encodeURIComponent(itemId) + '&serverId=' + encodeURIComponent(ApiClient.serverId());
+                    }
+
                     const value = document.createElement('span');
-                    const name = get(entry, 'itemName', 'ItemName') || 'Unknown item';
-                    const year = get(entry, 'productionYear', 'ProductionYear');
-                    const result = get(entry, 'result', 'Result') || 'Unknown';
-                    const duration = get(entry, 'durationSeconds', 'DurationSeconds');
-                    row.className = 'tm-resolution';
-                    label.textContent = year ? name + ' (' + year + ')' : name;
-                    value.textContent = result + ' — ' + seconds(duration);
-                    row.append(label, value);
+                    value.textContent = (get(entry, 'result', 'Result') || 'Unknown') + ' — ' + seconds(get(entry, 'durationSeconds', 'DurationSeconds'));
+                    heading.append(label, value);
+                    row.append(heading);
+                    const details = document.createElement('div');
+                    details.className = 'tm-summary-note';
+                    const widths = getArray(entry, 'widths', 'Widths');
+                    details.textContent = timestamp(get(entry, 'startedAtUtc', 'StartedAtUtc')) + ' → '
+                        + timestamp(get(entry, 'finishedAtUtc', 'FinishedAtUtc'))
+                        + (widths.length ? ' · Observed: ' + widths.join(', ') + ' px' : '');
+                    row.append(details);
+                    const diagnostic = get(entry, 'diagnostic', 'Diagnostic');
+                    if (diagnostic) {
+                        const note = document.createElement('div');
+                        note.className = 'tm-summary-note';
+                        note.textContent = diagnostic;
+                        row.append(note);
+                    }
+
+                    if (itemId) {
+                        const button = document.createElement('button');
+                        button.type = 'button';
+                        button.className = 'raised emby-button tm-check';
+                        button.textContent = 'Check tile files';
+                        button.dataset.itemId = itemId;
+                        button.addEventListener('click', function () { checkIntegrity(itemId, name); });
+                        row.append(button);
+                    }
+
                     list.append(row);
                 });
+                updateCheckButtons();
             }
 
-            function renderIntegrity(data) {
+            function renderIntegrity(data, name) {
                 const status = get(data, 'status', 'Status') || 'Unavailable';
                 const parts = [];
-                if (status === 'Healthy') {
-                    parts.push('Healthy: all metadata-implied tile files exist and are non-empty.');
+                parts.push(name + ':');
+                if (status === 'FilesPresent') {
+                    parts.push('Tile files present: all expected files exist and are non-empty. Image decoding was not checked.');
                 } else {
                     parts.push(get(data, 'diagnostic', 'Diagnostic') || ('Integrity result: ' + status + '.'));
                 }
@@ -575,7 +642,11 @@
                         const found = get(resolution, 'existingTiles', 'ExistingTiles');
                         const expected = get(resolution, 'expectedTiles', 'ExpectedTiles');
                         const diagnostic = get(resolution, 'diagnostic', 'Diagnostic');
-                        parts.push(width + ' px: ' + found + ' / ' + expected + ' tiles.'
+                        const missing = get(resolution, 'missingTiles', 'MissingTiles') || 0;
+                        const empty = get(resolution, 'emptyTiles', 'EmptyTiles') || 0;
+                        const checked = get(resolution, 'checkedTiles', 'CheckedTiles') || 0;
+                        parts.push(width + ' px: ' + found + ' / ' + expected + ' non-empty tiles; '
+                            + checked + ' checked, ' + missing + ' missing, ' + empty + ' empty.'
                             + (diagnostic ? ' ' + diagnostic : ''));
                     });
                 }
@@ -591,6 +662,7 @@
                 setText('#tmTitle', 'Monitor unavailable');
                 page.querySelector('#tmIdleArea').textContent =
                     'Could not read Trickplay Monitor status. Check the Jellyfin server log.';
+                lastStage = 'Unavailable';
                 console.error('Trickplay Monitor:', error);
             }
 
@@ -601,11 +673,12 @@
                 try {
                     const url = ApiClient.getUrl('TrickplayMonitor/Status');
                     const data = await ApiClient.getJSON(url);
-                    render(data);
+                    if (pageVisible && !document.hidden) render(data);
                 } catch (error) {
                     renderError(error);
                 } finally {
                     requestInFlight = false;
+                    scheduleRefresh();
                 }
             }
 
@@ -639,49 +712,68 @@
                 }
             }
 
-            async function checkIntegrity() {
-                if (!canCheckIntegrity || integrityRequestInFlight) return;
+            async function checkIntegrity(itemId, name) {
+                if (integrityRequestInFlight) return;
                 integrityRequestInFlight = true;
-                page.querySelector('#tmIntegrityButton').disabled = true;
-                setText('#tmIntegrityResult', 'Checking saved metadata and expected tile files…');
+                updateCheckButtons();
+                setText('#tmIntegrityResult', name + ': checking saved metadata and expected tile files…');
                 try {
-                    const url = ApiClient.getUrl('TrickplayMonitor/Integrity/' + encodeURIComponent(currentItemId));
-                    renderIntegrity(await ApiClient.getJSON(url));
+                    const url = ApiClient.getUrl('TrickplayMonitor/Integrity/' + encodeURIComponent(itemId));
+                    renderIntegrity(await ApiClient.getJSON(url), name);
                 } catch (error) {
-                    setText('#tmIntegrityResult', 'The integrity check could not be completed.');
+                    setText('#tmIntegrityResult', name + ': the tile check could not be completed.');
                     console.error('Trickplay Monitor integrity:', error);
                 } finally {
                     integrityRequestInFlight = false;
-                    page.querySelector('#tmIntegrityButton').disabled = !canCheckIntegrity;
+                    updateCheckButtons();
                 }
             }
 
-            function start() {
-                if (timer !== null) return;
+            function scheduleRefresh() {
+                window.clearTimeout(timer);
+                timer = null;
+                if (!pageVisible || document.hidden) return;
+                const delay = lastStage === 'Extracting' || lastStage === 'Finalizing'
+                    || lastStage === 'Completed' || lastStage === 'Unknown' ? 1000 : 5000;
+                timer = window.setTimeout(refresh, delay);
+            }
+
+            function clearTimers() {
+                window.clearTimeout(timer);
+                window.clearInterval(summaryTimer);
+                window.clearInterval(historyTimer);
+                timer = summaryTimer = historyTimer = null;
+            }
+
+            function syncVisibility() {
+                clearTimers();
+                if (!pageVisible || document.hidden) return;
                 refresh();
                 refreshSummary();
                 refreshHistory();
-                timer = window.setInterval(refresh, 1000);
-                summaryTimer = window.setInterval(function () {
-                    refreshSummary();
-                    refreshHistory();
-                }, 300000);
+                summaryTimer = window.setInterval(refreshSummary, 300000);
+                historyTimer = window.setInterval(refreshHistory, 30000);
+            }
+
+            function start() {
+                if (pageVisible) return;
+                pageVisible = true;
+                document.addEventListener('visibilitychange', syncVisibility);
+                syncVisibility();
             }
 
             function stop() {
-                if (timer !== null) {
-                    window.clearInterval(timer);
-                    timer = null;
-                }
-                if (summaryTimer !== null) {
-                    window.clearInterval(summaryTimer);
-                    summaryTimer = null;
-                }
+                pageVisible = false;
+                document.removeEventListener('visibilitychange', syncVisibility);
+                clearTimers();
             }
 
             page.addEventListener('pageshow', start);
             page.addEventListener('pagehide', stop);
-            page.querySelector('#tmIntegrityButton').addEventListener('click', checkIntegrity);
+            page.querySelector('#tmHistoryToggle').addEventListener('click', function () {
+                historyExpanded = !historyExpanded;
+                renderHistory(savedHistory);
+            });
         })();
     </script>
 </div>

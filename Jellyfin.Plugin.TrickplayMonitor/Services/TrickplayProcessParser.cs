@@ -4,7 +4,7 @@ using System.Text.RegularExpressions;
 namespace Jellyfin.Plugin.TrickplayMonitor.Services;
 
 /// <summary>
-/// Parses the distinctive FFmpeg command emitted by Jellyfin 10.11 trickplay extraction.
+/// Parses the distinctive FFmpeg command emitted by Jellyfin 12 trickplay extraction.
 /// </summary>
 internal static partial class TrickplayProcessParser
 {

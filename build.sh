@@ -12,6 +12,7 @@ dotnet restore "$SOLUTION"
 dotnet build "$SOLUTION" -c Release --no-restore --warnaserror
 dotnet test "$SOLUTION" -c Release --no-build --no-restore
 dotnet format "$SOLUTION" --verify-no-changes --no-restore
+node --test "$ROOT/tests/dashboard.test.cjs"
 dotnet publish "$PROJECT" \
   -c Release \
   --no-restore \

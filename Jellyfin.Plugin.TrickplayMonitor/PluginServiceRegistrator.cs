@@ -16,5 +16,6 @@ public sealed class PluginServiceRegistrator : IPluginServiceRegistrator
         serviceCollection.AddSingleton<TrickplayHistoryService>();
         serviceCollection.AddSingleton<TrickplayIntegrityService>();
         serviceCollection.AddSingleton<TrickplayMonitorService>();
+        serviceCollection.AddHostedService<TrickplayMonitorWorker>();
     }
 }

@@ -49,36 +49,4 @@ public sealed class TrickplayResolutionPlannerTests
             TrickplayResolutionPlanner.GetCurrentWidth(null, [320, 640], new HashSet<int> { 320, 640 }));
     }
 
-    [Fact]
-    public void NewWidthWithAllTargetsConfirmsCompletion()
-    {
-        Assert.True(
-            TrickplayResolutionPlanner.IsNewCompletion(
-                640,
-                new HashSet<int> { 320 },
-                new Dictionary<int, int> { [320] = 100, [640] = 100 },
-                [320, 640]));
-    }
-
-    [Fact]
-    public void ExistingSameWidthDoesNotConfirmNewRun()
-    {
-        Assert.False(
-            TrickplayResolutionPlanner.IsNewCompletion(
-                320,
-                new HashSet<int> { 320 },
-                new Dictionary<int, int> { [320] = 100 },
-                [320]));
-    }
-
-    [Fact]
-    public void MissingTargetDoesNotConfirmCompletion()
-    {
-        Assert.False(
-            TrickplayResolutionPlanner.IsNewCompletion(
-                320,
-                new HashSet<int>(),
-                new Dictionary<int, int> { [320] = 100 },
-                [320, 640]));
-    }
 }
