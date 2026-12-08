@@ -88,18 +88,22 @@ jobs:
             console.log(JSON.stringify({
               event_type: "plugin-release",
               client_payload: {
-                guid: meta.guid,
-                name: meta.name,
-                overview: meta.overview,
-                description: meta.description,
-                owner: meta.owner,
-                category: meta.category,
-                version: meta.version,
-                targetAbi: meta.targetAbi,
-                changelog: meta.changelog || "",
-                sourceUrl,
-                checksum: process.env.CHECKSUM,
-                timestamp: meta.timestamp || new Date().toISOString().replace(/\.\d{3}Z$/, "Z")
+                plugin: {
+                  guid: meta.guid,
+                  name: meta.name,
+                  overview: meta.overview,
+                  description: meta.description,
+                  owner: meta.owner,
+                  category: meta.category
+                },
+                release: {
+                  version: meta.version,
+                  targetAbi: meta.targetAbi,
+                  changelog: meta.changelog || "",
+                  sourceUrl,
+                  checksum: process.env.CHECKSUM,
+                  timestamp: meta.timestamp || new Date().toISOString().replace(/\.\d{3}Z$/, "Z")
+                }
               }
             }));
           ')"
