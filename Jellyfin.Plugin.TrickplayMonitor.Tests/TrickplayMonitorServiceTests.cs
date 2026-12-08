@@ -174,6 +174,43 @@ public sealed class TrickplayMonitorServiceTests
     }
 
     [Fact]
+    public async Task KeyFrameOnlyExtractionEstimatesFramesProgressAndEta()
+    {
+        using var fixture = new Fixture();
+        fixture.StartJob(320, keyFrameOnly: true);
+        fixture.WriteGeneratedFrames(10);
+        var initial = await fixture.ObserveAsync();
+        Assert.Equal(60, initial.ExpectedFrames);
+        Assert.Equal(10, initial.GeneratedFrames);
+        Assert.NotNull(initial.ProgressPercent);
+        Assert.InRange(initial.ProgressPercent.Value, 16.6D, 16.7D);
+        Assert.Contains("Keyframe-only extraction is active", initial.Diagnostic, StringComparison.Ordinal);
+
+        fixture.WriteGeneratedFrames(30);
+        var active = await fixture.ObserveAsync(10);
+        Assert.Equal(60, active.ExpectedFrames);
+        Assert.Equal(30, active.GeneratedFrames);
+        Assert.Equal(50D, active.ProgressPercent);
+        Assert.Equal(2D, active.ImagesPerSecond);
+        Assert.Equal(15D, active.EtaSeconds);
+
+        fixture.SaveOutput(320, thumbnailCount: 59);
+        fixture.ActiveJob = null;
+        var finalizing = await fixture.ObserveAsync(3);
+        Assert.Equal("Finalizing", finalizing.Stage);
+        Assert.DoesNotContain("Keyframe-only extraction is active", finalizing.Diagnostic ?? string.Empty, StringComparison.Ordinal);
+
+        var completed = await fixture.ObserveAsync(6);
+        Assert.Equal("Completed", completed.Stage);
+        Assert.Equal(59, completed.GeneratedFrames);
+        Assert.Equal(59, completed.ExpectedFrames);
+        Assert.Equal(100D, completed.ProgressPercent);
+        Assert.DoesNotContain("Keyframe-only extraction is active", completed.Diagnostic ?? string.Empty, StringComparison.Ordinal);
+        var outcome = Assert.Single(fixture.Configuration.History);
+        Assert.DoesNotContain("Keyframe-only extraction is active", outcome.Diagnostic ?? string.Empty, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public async Task HostedWorkerObservesWithoutRequestsAndStopsCleanly()
     {
         using var fixture = new Fixture();
@@ -261,15 +298,29 @@ public sealed class TrickplayMonitorServiceTests
 
         public Action? OnInspection { get; set; }
 
-        public void StartJob(int width)
+        public void StartJob(int width, bool keyFrameOnly = false)
         {
             _items[Item.Id] = Item;
             var output = Path.Combine(_root, "job" + ++_jobId, "%08d.jpg");
             Assert.True(OutputFileMatcher.TryCreate(output, out var matcher));
-            ActiveJob = new TrickplayProcessInfo(int.MaxValue, (ulong)_jobId, "input.mkv", output, Path.GetDirectoryName(output)!, matcher!, 0.1D, width, false);
+            ActiveJob = new TrickplayProcessInfo(int.MaxValue, (ulong)_jobId, "input.mkv", output, Path.GetDirectoryName(output)!, matcher!, 0.1D, width, keyFrameOnly);
         }
 
-        public void SaveOutput(int width, bool changed = false, Guid? itemId = null)
+        public void WriteGeneratedFrames(int count)
+        {
+            Assert.NotNull(ActiveJob);
+            Directory.CreateDirectory(ActiveJob.OutputDirectory);
+            for (var i = 1; i <= count; i++)
+            {
+                var framePath = Path.Combine(ActiveJob.OutputDirectory, i.ToString("D8", System.Globalization.CultureInfo.InvariantCulture) + ".jpg");
+                if (!File.Exists(framePath))
+                {
+                    File.WriteAllBytes(framePath, [1]);
+                }
+            }
+        }
+
+        public void SaveOutput(int width, bool changed = false, Guid? itemId = null, int thumbnailCount = 60)
         {
             var id = itemId ?? Item.Id;
             _items.TryAdd(id, Item);
@@ -279,7 +330,7 @@ public sealed class TrickplayMonitorServiceTests
                 _metadata[id] = entries;
             }
 
-            entries[width] = new TrickplayInfo { ItemId = id, Width = width, ThumbnailCount = 60, TileWidth = 10, TileHeight = 10, Interval = 10000 };
+            entries[width] = new TrickplayInfo { ItemId = id, Width = width, ThumbnailCount = thumbnailCount, TileWidth = 10, TileHeight = 10, Interval = 10000 };
             File.WriteAllBytes(TilePath(id, width), changed ? [1, 2, 3] : [1]);
         }
 

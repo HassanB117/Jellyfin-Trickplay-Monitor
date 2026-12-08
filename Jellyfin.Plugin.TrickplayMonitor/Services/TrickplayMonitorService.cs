@@ -295,10 +295,7 @@ public sealed partial class TrickplayMonitorService : IDisposable
                 status.ItemId = item.Id;
                 status.ItemName = item.Name;
                 status.ProductionYear = item.ProductionYear;
-                if (!job.KeyFrameOnly)
-                {
-                    status.ExpectedFrames = TrickplayProgressCalculator.EstimateExpectedFrames(item.RunTimeTicks, job.FramesPerSecond);
-                }
+                status.ExpectedFrames = TrickplayProgressCalculator.EstimateExpectedFrames(item.RunTimeTicks, job.FramesPerSecond);
             }
             else
             {
@@ -402,11 +399,6 @@ public sealed partial class TrickplayMonitorService : IDisposable
             status.Diagnostic = AppendDiagnostic(status.Diagnostic, "Initial metadata could not be read; completion confirmation may be unavailable.");
         }
 
-        if (job.KeyFrameOnly)
-        {
-            status.Diagnostic = AppendDiagnostic(status.Diagnostic, "Keyframe-only extraction is active; expected frames, progress, and ETA are unavailable.");
-        }
-
         status.GeneratedFrames = CountGeneratedFrames(job);
         status.ElapsedSeconds = _elapsedTracker.GetElapsedSeconds(job.SampleKey);
         status.ImagesPerSecond = _rateTracker.AddSample(job.SampleKey, status.GeneratedFrames);
@@ -418,6 +410,11 @@ public sealed partial class TrickplayMonitorService : IDisposable
         if (!sameExtraction)
         {
             _historyService.Checkpoint(CreateHistoryEntry(_trackedExtraction, "Unknown", "Generation was still being observed at the last checkpoint."));
+        }
+
+        if (job.KeyFrameOnly)
+        {
+            status.Diagnostic = AppendDiagnostic(status.Diagnostic, "Keyframe-only extraction is active; estimates are based on runtime and interval and may finish slightly early.");
         }
 
         return status;

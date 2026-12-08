@@ -29,9 +29,23 @@ The plugin does not run a background library scanner and does not require access
 - Linux or a Linux-based Jellyfin container
 - A Jellyfin administrator account
 
-Version 0.3.0.0 targets .NET 10 and Jellyfin ABI `12.0.0.0`. Jellyfin 10.11 and 13 are outside its support policy. Version 0.2.1.0 remains the historical build for Jellyfin 10.11.11; it is not maintained as a separate support branch.
+Version 0.3.x targets .NET 10 and Jellyfin ABI `12.0.0.0`. Jellyfin 10.11 and 13 are outside its support policy. Version 0.2.1.0 remains the historical build for Jellyfin 10.11.11; it is not maintained as a separate support branch.
 
 ## Installation
+
+### Plugin repository (recommended — automatic updates)
+
+1. Open **Dashboard → Plugins → Manage Repositories** (gear icon) → **+**.
+2. Set **Repository Name** to `HassanB117 Plugins` and **Repository URL** to:
+
+```text
+https://raw.githubusercontent.com/HassanB117/jellyfin-plugins/main/manifest.json
+```
+
+3. Open **Dashboard → Plugins → Catalog**, install **Trickplay Monitor**, and restart Jellyfin.
+4. Open **Dashboard → Trickplay Monitor**.
+
+### Manual installation
 
 1. Download the latest package from [Releases](https://github.com/HassanB117/Jellyfin-Trickplay-Monitor/releases).
 2. Extract `Jellyfin.Plugin.TrickplayMonitor.dll`.
@@ -104,13 +118,13 @@ All endpoints require Jellyfin administrator access.
 
 History entries' `Widths` list the extraction widths observed during that run. Earlier releases used this field for stored metadata widths.
 
-In 0.3.0.0, a successful integrity status is `FilesPresent` (previously `Healthy`). Resolution results include `CheckedTiles`, `MissingTiles`, `EmptyTiles`, and `CheckComplete`. The retained `Healthy` boolean means only that every expected file was checked and is non-empty. Checks inspect at most 10,000 tiles across an item. Unchecked files remain unknown, and invalid layouts are reported as incomplete.
+Since 0.3.0.0, a successful integrity status is `FilesPresent` (previously `Healthy`). Resolution results include `CheckedTiles`, `MissingTiles`, `EmptyTiles`, and `CheckComplete`. The retained `Healthy` boolean means only that every expected file was checked and is non-empty. Checks inspect at most 10,000 tiles across an item. Unchecked files remain unknown, and invalid layouts are reported as incomplete.
 
 ## Limitations
 
 - Linux only because live process discovery uses `/proc`.
 - If multiple Trickplay jobs run at once, the oldest matching process is shown.
-- Progress and ETA are estimates. They are unavailable for keyframe-only extraction.
+- Progress and ETA are estimates based on media runtime and interval. With keyframe-only extraction enabled, extraction may finish slightly before the estimated total because FFmpeg stops at the last keyframe.
 - Jellyfin does not expose the completed FFmpeg exit reason, so some interrupted jobs are reported as unknown rather than failed.
 - Polling can miss jobs shorter than the observation interval. History cannot reconstruct work completed before the plugin started observing.
 - Replacement confirmation is conservative: if new output cannot be distinguished from existing data, the outcome remains unknown. File timestamps and metadata do not provide an FFmpeg exit code.

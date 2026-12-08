@@ -1,7 +1,7 @@
 ---
 name: "Trickplay Monitor"
 guid: "3f3dc06b-8c39-4fe1-9053-f5c8340d18a6"
-version: "0.3.0.0"
+version: "0.3.1.0"
 targetAbi: "12.0.0.0"
 framework: "net10.0"
 overview: "Background progress and tile-file monitoring for Jellyfin 12 Trickplay."
@@ -13,6 +13,5 @@ owner: "HassanB117"
 artifacts:
 - "Jellyfin.Plugin.TrickplayMonitor.dll"
 changelog: >
-  Requires Jellyfin 12 and .NET 10. Adds background observation, restart checkpoints,
-  full retained history with per-item tile checks, replacement-output confirmation,
-  precise missing/empty/incomplete tile results, and adaptive dashboard refresh.
+  Enables estimated frame totals, progress, and ETA when Jellyfin's keyframe-only
+  extraction is active, and publishes releases automatically to the central plugin repository.

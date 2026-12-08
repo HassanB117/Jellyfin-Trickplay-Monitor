@@ -64,3 +64,48 @@ jobs:
           "${{ steps.package.outputs.artifact }}"
           --verify-tag
           --generate-notes
+
+      - name: Publish release to plugin repository manifest
+        env:
+          GH_TOKEN: ${{ secrets.PLUGIN_REPO_TOKEN }}
+          ARTIFACT: ${{ steps.package.outputs.artifact }}
+          TAG: ${{ github.ref_name }}
+          REPO: ${{ github.repository }}
+        run: |
+          if [ -z "$GH_TOKEN" ]; then
+            echo "::error::PLUGIN_REPO_TOKEN secret is not set. Create a fine-grained PAT with Contents: Read and write on HassanB117/jellyfin-plugins."
+            exit 1
+          fi
+
+          CHECKSUM="$(md5sum "$ARTIFACT" | awk '{print $1}')"
+          META_JSON="$(unzip -p "$ARTIFACT" meta.json)"
+
+          PAYLOAD="$(META_JSON="$META_JSON" CHECKSUM="$CHECKSUM" node -e '
+            const path = require("node:path");
+            const meta = JSON.parse(process.env.META_JSON);
+            const assetName = encodeURIComponent(path.basename(process.env.ARTIFACT));
+            const sourceUrl = `https://github.com/${process.env.REPO}/releases/download/${encodeURIComponent(process.env.TAG)}/${assetName}`;
+            console.log(JSON.stringify({
+              event_type: "plugin-release",
+              client_payload: {
+                guid: meta.guid,
+                name: meta.name,
+                overview: meta.overview,
+                description: meta.description,
+                owner: meta.owner,
+                category: meta.category,
+                version: meta.version,
+                targetAbi: meta.targetAbi,
+                changelog: meta.changelog || "",
+                sourceUrl,
+                checksum: process.env.CHECKSUM,
+                timestamp: meta.timestamp || new Date().toISOString().replace(/\.\d{3}Z$/, "Z")
+              }
+            }));
+          ')"
+
+          printf '%s' "$PAYLOAD" | gh api \
+            --method POST \
+            -H "Accept: application/vnd.github+json" \
+            repos/HassanB117/jellyfin-plugins/dispatches \
+            --input -
